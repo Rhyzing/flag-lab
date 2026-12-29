@@ -499,7 +499,7 @@ function simulate(play, defense, sit, team, seed, record) {
   /* ---- Verhaltensregeln ---- */
   /* Spielt jemand mit Ball Richtung LOS, muss ein flacher Verteidiger den Lauf respektieren */
   function contain() {
-    if (!handed || S.noRun || phase !== 'live') return; const h = seen(passer, 5); if (t < fakeT + 0.3 || def.some(d => d.force)) return; const up = h.y >= -3.6 && h.vy >= 0.8, wide = fin !== 'pass' && Math.abs(h.vx) > 2; if (!up && !wide) return;
+    if (!handed || S.noRun || phase !== 'live') return; const h = seen(passer, 5); if (t < fakeT + 0.3 || def.some(d => d.force)) return; const up = h.y >= -3.6 && h.vy >= 0.8, wide = Math.abs(h.vx) > 2; // sieht nur die Bewegung, nicht den Call if (!up && !wide) return;
     const sd = Math.abs(h.vx) > 1 ? Math.sign(h.vx) : h.x < W / 2 ? -1 : 1; let b = null, k = 10; for (const d of def) if (d.job === 'zone' && !d.deep) { const q = dist(d, h) - (d.sees && (d.x - h.x) * sd > 0 ? 2.5 : 0); if (q < k) { k = q; b = d; } }
     if (b && (up || b.sees)) { b.force = 1; b.edge = b.sees ? sd : 0; say(t, b.edge ? `${b.label} spielt Contain außen` : `${b.label} kommt gegen den Lauf hoch`); }
   }
@@ -1091,7 +1091,7 @@ const API = { plays, defenses }; if (typeof module !== 'undefined') module.expor
 </script><script>(function () {
 'use strict';
 const E = Engine, W = E.W, $ = (s, r) => (r || document).querySelector(s), $$ = (s, r) => [...(r || document).querySelectorAll(s)];
-const VERSION = '1.7', phone = () => innerWidth <= 760, coarse = matchMedia('(pointer:coarse)').matches, HIT = coarse ? 1.6 : 1; // größere Trefferfläche für Finger
+const VERSION = '1.7.1', phone = () => innerWidth <= 760, coarse = matchMedia('(pointer:coarse)').matches, HIT = coarse ? 1.6 : 1; // größere Trefferfläche für Finger
 const main = $('#main'), clone = o => JSON.parse(JSON.stringify(o)), uid = p => p + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = (v, d = 1) => Number.isFinite(v) ? v.toFixed(d).replace('.', ',') : '–', pc = v => Number.isFinite(v) ? Math.round(v * 100) + ' %' : '–';
