@@ -1,0 +1,5 @@
+flaglab-playbook*.json
+*.jks
+keystore.properties
+*.zip
+*.apk
