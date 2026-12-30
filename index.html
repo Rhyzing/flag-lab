@@ -293,7 +293,7 @@ function simulate(play, defense, sit, team, seed, record) {
   const qb = play.snapTo && play.players.some(q => q.id === play.snapTo) ? play.snapTo : 'Q'; // Quarterback ist, wer den Snap bekommt (Art. 3)
   const off = play.players.map(s => {
     const p = mkP(s, team_.off[s.id], 'o');
-    p.isQB = s.id === qb; p.read = +s.read || 0; p.option = s.option || 'none';
+    p.isQB = s.id === qb; p.read = +s.read || 0; p.prio = s.prio === 'first' ? 1 : s.prio === 'last' ? -1 : 0; p.hot = s.hot === 'man' || s.hot === 'zone' ? s.hot : null; p.option = s.option || 'none';
     p.end = s.end || 'go'; p.wait = +s.delay || 0; p.motion = s.motion || null; p.via = s.via || []; p.mset = !!s.mset;
     p.wps = (s.route || []).map(w => ({ x: clamp(w.x, 0.6, W - 0.6), y: Math.min(w.y, S.back - 0.8) }));
     const n = p.wps.length;
@@ -342,8 +342,9 @@ function simulate(play, defense, sit, team, seed, record) {
 
   for (const d of def) if (d.spy) d.y = 0.8;
   let t = 0, phase = 'pre', holder = Q, ball = { x: Q.x, y: Q.y, z: 1 }, result = null, th = null, holderSince = 0;
+  let rcv = recs, ballD = null, offD = null, offT = null; // wen die Defense decken muss; wer den Ball und wer den Abgebenden nimmt
   let passer = Q, prev = Q, handed = false, faked = false, readT0 = 0, lastEye = Q, eyeId = null, si = 0, holdT = 0, pt = null, biteP = null, fakeT = -9;
-  const bp = ballPath(play), fin = bp.fin, steps = bp.steps.map(q => ({ k: q.k, opt: !!q.opt, t: q.t == null ? 0.4 : +q.t, p: off.find(o => o.id === q.to) })).filter(q => q.p), done = [], skip = [];
+  const bp = ballPath(play), flow = bp.fin === 'flow', fin = flow ? 'option' : bp.fin, steps = bp.steps.map(q => ({ k: q.k, opt: !!q.opt, t: q.t == null ? 0.4 : +q.t, p: off.find(o => o.id === q.to) })).filter(q => q.p), done = [], skip = [];
   if (S.noRun && fin === 'run' && steps.some(q => q.k !== 'fake' && !q.opt)) { return { type: 'illegal', yards: 0, td: false, success: false, t: 0, seed, frames: [], log: [{ t: 0, m: 'Laufspielzug in der No-Run-Zone ist nicht erlaubt.' }], S, done, skip, call }; }
   const canRun = () => !S.noRun && (passer !== Q || handed); // QB nur, wenn er den Ball zurückbekommen hat (7-1-3-e)
 
@@ -357,8 +358,8 @@ function simulate(play, defense, sit, team, seed, record) {
   /* Reaktionsschema: aggressiv springt auf Breaks und Fakes, diszipliniert bleibt in seiner Aufgabe und kommt dafür etwas später */
   for (const d of def) { d.tp = d.temper === 'rnd' ? ['agg', 'neu', 'dis'][Math.floor(R() * 3)] : d.temper; d.jmp = d.tp === 'agg' ? -0.25 : d.tp === 'dis' ? 0.12 : 0; d.jt = 0; }
   /* Zuteilung bei Ballwechseln: Der Blitzer bleibt am QB oder folgt dem Ball; die anderen dürfen nach dem Ballwechsel hinein, müssen aber nicht */
-  const theQB = off.find(o => o.id === 'Q') || Q, main = def.find(d => d.job === 'rush'), blitz = !back2 ? 'ball' : ['qb', 'ball'].includes(defense.blitz) ? defense.blitz : R() < 0.5 ? 'qb' : 'ball';
-  for (const d of def) d.go = d.inv === 'go' || d.inv !== 'stay' && R() < (d.job === 'man' ? 0.6 : 0.35) + (d.tp === 'agg' ? 0.25 : d.tp === 'dis' ? -0.25 : 0) + (blitz === 'qb' ? 0.15 : 0);
+  const theQB = off.find(o => o.id === 'Q') || Q, main = def.find(d => d.job === 'rush'), blitz = ['qb', 'ball'].includes(defense.blitz) ? defense.blitz : 'auto'; // auto: der Rusher nimmt, wer ihm näher ist
+  for (const d of def) d.go = d.inv === 'go' || d.inv !== 'stay' && R() < (d.job === 'man' ? 0.6 : 0.35) + (d.tp === 'agg' ? 0.25 : d.tp === 'dis' ? -0.25 : 0) + (blitz === 'ball' ? 0 : 0.08);
   /* Wer die Breaks der Receiver liest: guten Leuten gelingt das fast immer, mit Fehlern nicht in jedem Play */
   for (const d of def) { d.brk = {}; d.said = {}; d.sees = !API.noread && !d.stiff && (R() < clamp(0.78 + 0.006 * ((d.r.coverage + d.r.decision) / 2 - 75), 0.4, 0.97) || perfect); }
 
@@ -430,8 +431,14 @@ function simulate(play, defense, sit, team, seed, record) {
     const cost = 20 * (S.down >= 4 ? 0.35 : 1);
     return { c, m, p, pi, ev: p * value(c.y + (c.y >= S.goal ? 0 : yac)) - pi * cost, r };
   }
+  /* Coverage-Read des QB, nur wenn das Play Hots hat: Vor dem Snap liest er Aufstellung und Motion, nach dem Snap prüft er einmal nach. Beides kann falsch sein, Mischdeckungen bleiben unklar. */
+  const useHot = off.some(o => o.hot && o.read > 0 && o !== Q || o.hot && o.read > 0), nM = def.filter(d => d.job === 'man').length, nZ = def.filter(d => d.job === 'zone').length, truth = nM >= 3 && nM > nZ ? 'man' : nZ >= 3 && nZ > nM ? 'zone' : null, CN = { man: 'Mann', zone: 'Zone' };
+  const guess = ok => { const c = R() < ok; return truth ? c ? truth : truth === 'man' ? 'zone' : 'man' : c ? null : R() < 0.5 ? 'man' : 'zone'; }; let cov = null, cov2 = !useHot;
+  if (useHot) { cov = guess(clamp(0.66 + 0.004 * (Q.r.decision - 75) + (live.length ? 0.14 : 0), 0.45, 0.92)); say(0, `${qn} erwartet ${cov ? CN[cov] : 'eine Mischdeckung'}`); }
   const order = () => { const pool = off.filter(r => r !== passer && r.read > 0 && (r !== Q || handed));
-    return pool.sort((a, b) => a.read - b.read); };
+    const h = r => r.hot && r.hot === cov ? 0 : 1; return pool.sort((a, b) => h(a) - h(b) || a.read - b.read); };
+  /* Priorität: wie gern der QB jemanden anwirft, unabhängig davon, wann er hinschaut */
+  const prioV = (r, el) => r.prio > 0 ? 2.6 : r.prio < 0 ? -2.2 * clamp((3 - el) / 1.2, 0, 1) : 0;
   let reads = order();
   /* Wie viele Yards wären als Läufer von diesem Punkt aus drin? (freie Bahn bis zum ersten Verteidiger) */
   function runY(x, y, vm, T0) {
@@ -448,13 +455,56 @@ function simulate(play, defense, sit, team, seed, record) {
   function relay(rel) { const d = duo.slice().sort((a, b) => dist(a, rel) - dist(b, rel))[0]; if (!d || rel.id === 'C') return; const bad = slip(d, 0.2, 'relay'); d.job = 'man'; d.man = rel; d.zone = null; d.force = 0; d.slow = bad ? 1.4 : 0.15; duo = duo.filter(q => q !== d);
     if (bad) bust('man', `${d.label} verpasst die Übergabe, ${rel.label} ist zunächst frei`); else say(t, `${d.label} übernimmt ${rel.label}`); }
   function exchange(to) { prev = passer; passer = to; const gave = prev; handed = true; fakeT = t; si++; reads = order(); eyeId = null; if (Q.wps.length === 0) Q.done = true;
-    for (const d of def) { d.force = 0; d.breakT = d.react + (d.job === 'man' && d.man !== to ? 0.55 : 0.38) + 0.25 * R(); } if (react2 === 'cover' && duo.length) relay(gave); }
-  function fakeTo(p, m) { faked = true; fakeT = t; biteP = p; say(t, m);
+    for (const d of def) { d.force = 0; d.breakT = d.react + (d.job === 'man' && d.man !== to ? 0.55 : 0.38) + 0.25 * R(); } if (react2 === 'cover' && duo.length) relay(gave); rcv = off.filter(o => o !== passer); deal(gave); if (hyp(to.vx, to.vy) > 4) to.mvT = 0.15; /* die Übergabe kostet etwas Tempo */ }
+  /* Übergabe im Backfield: genau einer geht auf den Ball, genau einer bleibt beim Abgebenden, der Rest hält seine Aufgabe */
+  function deal(gave) {
+    const rs = def.filter(d => d.job === 'rush').sort((a, b) => dist(a, gave) + dist(a, passer) - dist(b, gave) - dist(b, passer)), m0 = rs.includes(main) ? main : rs[0], mp = def.find(d => d.job === 'man' && d.man === passer), known = live.includes(passer) ? 0.12 : 0;
+    ballD = null; offT = gave; offD = def.find(d => d.job === 'man' && d.man === gave) || null;
+    if (m0) { const stay = !offD && (blitz === 'qb' ? gave === theQB : blitz === 'auto' && dist(m0, gave) + 0.5 < dist(m0, passer));
+      if (stay) { offD = m0; ballD = mp || rs.find(d => d !== m0) || null; } else { ballD = m0; if (!offD && mp) { offD = mp; mp.man = gave; mp.slow = Math.max(mp.slow, 0.1); } else if (!offD) offD = rs.find(d => d !== m0) || null; } }
+    else ballD = mp || null;
+    if (!ballD && canRun()) { const sd = Math.abs(passer.vx) > 1 ? Math.sign(passer.vx) : passer.x < W / 2 ? -1 : 1; let k = 14; for (const d of def) if (d.job === 'zone' && !d.deep && d !== offD) { const q = dist(d, passer) - ((d.x - passer.x) * sd > 0 ? 2.5 : 0); if (q < k) { k = q; ballD = d; } } if (ballD) { ballD.force = 1; ballD.edge = sd; } }
+    if (!offD) { let k = 13; for (const d of def) if (d.job === 'zone' && !d.deep && d !== ballD) { const q = dist(d, gave); if (q < k) { k = q; offD = d; } }
+      if (!offD) { const fr = def.filter(d => d.job === 'zone' && d !== ballD); if (fr.length === 1) offD = fr[0]; } } // Mann mit freiem Tiefen: der ist der Einzige ohne Gegenspieler
+    for (const d of def) if (d === ballD || d === offD) d.breakT = Math.max(0.12, d.breakT - 0.15 - known);
+    if (ballD || offD) say(t, [ballD && `${ballD.label} nimmt den Ball bei ${passer.label}`, offD && `${offD.label} bleibt bei ${gave.label}`].filter(Boolean).join(', '));
+  }
+  /* Hesitation: Beim Fake wartet, wer ihn vor sich hat, kurz ab und sucht den Ball, auch ohne Fehler. Aggressive legen sich früher fest, Disziplinierte warten länger. */
+  function hesitate(p) { for (const d of def) if ((d.job === 'rush' || d.man === p || d.job === 'zone' && !d.deep) && Math.min(dist(d, p), dist(d, passer)) < 11) d.hes = (d.tp === 'agg' ? 0.16 : d.tp === 'dis' ? 0.34 : 0.26) * (0.8 + 0.4 * R()); }
+  function fakeTo(p, m) { faked = true; fakeT = t; biteP = p; say(t, m); hesitate(p); if (flow) holdT = t;
     if (!perfect) for (const d of def) if (R() < (d.job === 'rush' ? 0.25 : d.job === 'zone' ? 0.42 : d.man === p ? 0.6 : 0.2) * (d.tp === 'agg' ? 1.5 : d.tp === 'dis' ? 0.5 : 1) - 0.003 * (d.r.coverage - 75)) { d.bite = 0.3 + 0.35 * R(); say(t, `${d.label} beißt auf den Fake`); }
     readT0 = Math.max(0, t - 0.3); si++; }
+  /* Angetäuschter Pitch auf Distanz. Zählt nicht als Fake Hand Off und gibt das Rushen nicht frei (Regelwerk, Definition Fake Hand Off) */
+  const far = (T, h) => dist(T, h) > 3 && !(T.wi < T.wps.length && T.wps.slice(T.wi).some(w => w.y < -0.3 && dist(w, h) < 2.5));
+  function pump(T) { const h = passer, since = t - holdT, c = steps[si]; if (since < Math.max(0.25, c.t)) return; if (T.y > -1.2 && since < 1) return; if (T.y > 1.5) { skip.push(si); si++; return; }
+    say(t, `${h.label} täuscht den Pitch auf ${T.label} an`); done.push('Fake'); si++; readT0 = Math.max(readT0, t - 0.6); holdT = Math.max(holdT, t - 0.3);
+    for (const d of def) { const mine = d.man === T || d.job === 'zone' && !d.deep && dist(d, T) < 9; if (!mine) continue; d.hes = (d.tp === 'agg' ? 0.16 : d.tp === 'dis' ? 0.34 : 0.26) * (0.8 + 0.4 * R());
+      if (!perfect && R() < (d.man === T ? 0.45 : 0.35) * (d.tp === 'agg' ? 1.5 : d.tp === 'dis' ? 0.5 : 1)) { d.bite = 0.3 + 0.3 * R(); d.hes = 0; biteP = T; say(t, `${d.label} beißt auf den angetäuschten Pitch`); } } }
   function startRun(m) { phase = 'run'; holder = passer; holderSince = t; passer.scripted = passer.wi < passer.wps.length; passer.dir = undefined; if (m) say(t, m); for (const d of def) d.breakT2 = Math.max(0, fakeT + (d.breakT || 0) - t); }
-  function stepLogic() {
-    const c = steps[si], h = passer, since = t - holdT; if (!c) return; const T = c.p, noise = 1.2 * R.g() / decSkill(h);
+  /* Freier Ablauf: Jeder Schritt ist eine Möglichkeit, kein Muss. Wer den Ball hat, gibt oder fakt am Mesh und läuft, wirft oder pitcht danach. Schritte werden übersprungen, wenn etwas anderes besser ist. */
+  function flowLogic() {
+    const h = passer, since = t - holdT, td = nearD(h), hot = td < 2 && since > 0.25, c = steps[si]; if (!c) return;
+    const nz = () => 1.2 * R.g() / decSkill(h);
+    if (c.k === 'fake' && c.p !== h && far(c.p, h)) return pump(c.p);
+    if (c.k !== 'pitch' && c.p !== h && !(c.p.id === 'C' && c.k === 'handoff')) { const T = c.p;
+      if (dist(T, h) < 1.9 && T.y < -0.3) { if (c.k === 'fake') { done.push('Fake'); return fakeTo(T, `Play-Action: Fake an ${T.label}`); }
+        /* geben oder faken: Wie viele nehmen den Mann am Mesh, wie viele bleiben beim Ballhalter? Gleichstand entscheidet der Laufweg */
+        const side = p => def.filter(d => !d.deep && dist(d, p) < 8 && (d.man === p || (d.x - h.x) * (p.vx || 0.01) > 0)).length, v = (S.noRun ? 2 : runY(T.x, T.y, T.vmax, 0.1)) - 1.2 * Math.max(0, side(T) - 1) + 1.5 * nz();
+        if (v < 0.8) { done.push('Keep'); return fakeTo(T, `Fake an ${T.label}, ${h.label} behält den Ball`); }
+        say(t, `Handoff an ${T.label}`); done.push('Handoff'); holder = T; exchange(T); holdT = t; readT0 = t - 0.3; return; }
+      if (since <= 2.2 && T.y < 0.3) return; skip.push(si); si++; return; }
+    /* Pitch: bester noch offener Partner hinter dem Ball */
+    const press = td < 2.8, close = h.y > -1.3; if (since < (press || close ? Math.max(0.3, c.t) : 0.85) && !hot) return; let best = null; // erst selbst Lauf und Wurf lesen, unter Druck früher weitergeben
+    for (let j = si; j < steps.length; j++) { const T = steps[j].p; if (T === h || steps[j].k === 'fake' || steps.slice(si, j).some(q => q.p === T)) continue; const q = predictPitch(T, h, S); if (!q || q.y > h.y || q.x < 0.8 || q.x > W - 0.8 || h.y > -0.3) continue;
+      const free = Math.min(...def.map(d => hyp(d.x - q.x, d.y - q.y) - d.vmax * 0.6 * q.T)), v = (S.noRun ? 1.5 : runY(q.x, q.y, T.vmax, q.T)) + 0.35 * clamp(free, 0, 8) + nz(); if (free > 1 && (!best || v > best.v)) best = { j, T, q, v }; }
+    if (!best) return; const own = canRun() ? runY(h.x, h.y, h.vmax, 0) + 1.2 : 1.5;
+    if (best.v < own + (hot ? -2 : press ? 0 : 1.5 - clamp(since - 1, 0, 1.5))) return;
+    while (si < best.j) skip.push(si++); const { T, q } = best, sg = (0.12 + 0.03 * q.d) * (1.75 - h.r.accuracy / 100) * (td < 3 ? 1.25 : 1);
+    pt = { t0: t, T: q.T, fx: h.x, fy: h.y, lx: q.x + R.g() * sg, ly: Math.min(h.y, q.y + R.g() * sg), r: T, d: q.d, hit: new Set() };
+    say(t, `Rückwärtspass ${h.label} → ${T.label}`); done.push('Pitch'); phase = 'pitch'; holder = null; exchange(T);
+  }
+  function stepLogic() { if (flow) return flowLogic();
+    const c = steps[si], h = passer, since = t - holdT; if (!c) return; if (c.k === 'fake' && c.p !== h && far(c.p, h)) return pump(c.p); const T = c.p, noise = 1.2 * R.g() / decSkill(h);
     const drop = m => { say(t, m); skip.push(si); si++; if (!handed) readT0 = Math.max(readT0, t - 0.9); };
     if (T === h) return drop(`${T.label} hat den Ball schon`);
     if (c.k !== 'pitch') {
@@ -535,15 +585,15 @@ function simulate(play, defense, sit, team, seed, record) {
   /* ---- Verhaltensregeln ---- */
   /* Spielt jemand mit Ball Richtung LOS, muss ein flacher Verteidiger den Lauf respektieren */
   function contain() {
-    if (!handed || S.noRun || phase !== 'live') return; const h = seen(passer, 5); if (t < fakeT + 0.3 || def.some(d => d.force)) return; const up = h.y >= -3.6 && h.vy >= 0.8, wide = Math.abs(h.vx) > 2; /* sieht nur die Bewegung, nicht den Call */ const need = alone(); if (!up && !wide && !need) return;
-    const sd = Math.abs(h.vx) > 1 ? Math.sign(h.vx) : h.x < W / 2 ? -1 : 1; let b = null, k = 10; for (const d of def) if (d.job === 'zone' && !d.deep) { const q = dist(d, h) - (d.sees && (d.x - h.x) * sd > 0 ? 2.5 : 0); if (q < k) { k = q; b = d; } }
+    if (!handed || S.noRun || phase !== 'live') return; const h = seen(passer, 5); if (t < fakeT + 0.3 || def.some(d => d.force)) return; const up = h.y >= -3.6 && h.vy >= 0.8, wide = Math.abs(h.vx) > 2; /* sieht nur die Bewegung, nicht den Call */ const need = !ballD; if (!up && !wide && !need) return;
+    const sd = Math.abs(h.vx) > 1 ? Math.sign(h.vx) : h.x < W / 2 ? -1 : 1; let b = null, k = 10; for (const d of def) if (d.job === 'zone' && !d.deep && d !== offD) { const q = dist(d, h) - (d.sees && (d.x - h.x) * sd > 0 ? 2.5 : 0); if (q < k) { k = q; b = d; } }
     if (b && (up || need || b.sees)) { b.force = 1; b.edge = b.sees ? sd : 0; say(t, b.edge ? `${b.label} spielt Contain außen` : `${b.label} kommt gegen den Lauf hoch`); }
   }
   const LAG = p => Math.max(1, Math.round((p.react + (faked && t < fakeT + 0.4 ? 0.08 : 0)) / DT));
   const seen = (p, lag) => p.hist[Math.max(0, p.hist.length - 1 - lag)] || p;
   /* Wer an der LOS stehen bleibt, bedroht nichts. Freie Verteidiger helfen dann beim nächsten tiefen Weg. */
   const idle = h => t > 0.9 && h.y < 1.7 && h.y > -0.8 && hyp(h.vx, h.vy) < 1.5;
-  function help(d, not, reach) { let o = null, k = reach; for (const q of recs) { if (q === not || q === passer) continue; const g = seen(q, LAG(d) + 1), z = hyp(g.x - d.x, g.y - d.y); if (g.y > 5 && z < k) { k = z; o = g; } } return o; }
+  function help(d, not, reach) { let o = null, k = reach; for (const q of rcv) { if (q === not || q === passer) continue; const g = seen(q, LAG(d) + 1), z = hyp(g.x - d.x, g.y - d.y); if (g.y > 5 && z < k) { k = z; o = g; } } return o; }
   function manStep(d) {
     const r = d.wrong && t < d.wrongT ? d.wrong : d.man, h = seen(r, LAG(d) + 1), side = r.x < W / 2 ? 1 : -1;
     const lev = d.lev < 0 ? side : -side;                      // Hebel innen / außen
@@ -556,7 +606,7 @@ function simulate(play, defense, sit, team, seed, record) {
     if (h.vy > 3 && cush > 1.2) { steer(d, clamp((h.x + h.vx * 0.3 + lev * 0.7 - d.x) * 3, -vm * 0.7, vm * 0.7), clamp(h.vy * (1.14 - cush * 0.085), 0, vm), d.acc, DT); return; }
     const vertical = h.vy > 3 ? 1 : 0;
     const px = h.x + h.vx * (d.react + 0.2) + (vertical ? lev * 0.6 : 0); let py = h.y + h.vy * (d.react + 0.1) + (vertical ? 0.8 : 0.2) + (d.jt > 0 ? -0.6 : d.tp === 'dis' ? 0.6 : 0);
-    if (h.y < -0.8 && phase !== 'run') py = Math.max(py, r === passer ? 1 : 2.5); // Mann im Backfield: Tiefe halten, seitlich mitgehen
+    if (h.y < -0.8 && phase !== 'run') py = Math.max(py, r === passer ? 1 : r === offT ? 4.5 : 2.5); // Mann im Backfield: Tiefe halten, seitlich mitgehen
     const dx = px - d.x, dy = py - d.y, l = hyp(dx, dy), v = Math.min(vm, hyp(h.vx, h.vy) + l * 4);
     if (l < 0.05) steer(d, h.vx, h.vy, d.acc, DT); else steer(d, dx / l * v, dy / l * v, d.acc, DT);
   }
@@ -575,7 +625,7 @@ function simulate(play, defense, sit, team, seed, record) {
   const inZ = {};
   function zoneHandoffs() {
     if (t < 0.5) return; const zs = def.filter(d => d.job === 'zone');
-    for (const r of recs) { if (r === passer) continue; let b = null, k = 1; for (const d of zs) { const e = hyp((r.x - d.zone.x) / d.zone.rx, (r.y - d.zone.y) / d.zone.ry); if (e < k) { k = e; b = d; } }
+    for (const r of rcv) { if (r === passer) continue; let b = null, k = 1; for (const d of zs) { const e = hyp((r.x - d.zone.x) / d.zone.rx, (r.y - d.zone.y) / d.zone.ry); if (e < k) { k = e; b = d; } }
       const a = inZ[r.id]; if (!b) continue; inZ[r.id] = b; if (!a || a === b) continue;
       if (R() < 0.5) { if (slip(b, 0.085, 'zlate')) { b.ign[r.id] = t + 0.9 + 0.7 * R(); bust('zone', `${b.label} übernimmt ${r.label} zu spät von ${a.label}`); } }
       else if (slip(a, 0.085, 'carry')) { a.carry = r; a.carryT = t + 1 + 0.8 * R(); bust('zone', `${a.label} läuft mit ${r.label} aus seiner Zone und lässt sie offen`); } }
@@ -588,10 +638,10 @@ function simulate(play, defense, sit, team, seed, record) {
     const late = clamp((t - 2) / 0.8, 0, 1); // langes Play: Zonenspieler decken den Nächsten eng
     /* Übergabe früh erkennen: läuft einer hinaus und ein anderer herein, wartet der Verteidiger auf den Neuen. Dazwischen ist die Schnittstelle kurz offen. */
     let inc = null; const eAt = (h, k) => hyp((h.x + h.vx * k - z.x) / z.rx, (h.y + h.vy * k - z.y) / z.ry), goes = h => eAt(h, 0.55) > 1.05 && eAt(h, 0.55) > eAt(h, 0) + 0.12 && hyp(h.vx, h.vy) > 2.5;
-    if (d.sees && !d.deep && t > 0.6) { let k = 1; for (const r of recs) { if (r === passer || d.ign[r.id] > t) continue; const h = seen(r, lag), a = eAt(h, 0), b = eAt(h, 0.65); if (a > 1 && b < k && b < a) { k = b; inc = r; } } }
+    if (d.sees && !d.deep && t > 0.6) { let k = 1; for (const r of rcv) { if (r === passer || d.ign[r.id] > t) continue; const h = seen(r, lag), a = eAt(h, 0), b = eAt(h, 0.65); if (a > 1 && b < k && b < a) { k = b; inc = r; } } }
     d.inc = inc;
     /* Läuft einer tief durch seine Zone und bedroht sonst niemand den Raum, läuft er unter ihm mit. Kommt ein Zweiter, muss er ihn abgeben. */
-    if (!d.deep && !d.stiff && t > 0.6 && phase === 'live') { let m = null, k = 5.5, more = false; for (const r of recs) { if (r === passer || d.ign[r.id] > t) continue; const h = seen(r, lag); if (idle(h)) continue;
+    if (!d.deep && !d.stiff && t > 0.6 && phase === 'live') { let m = null, k = 5.5, more = false; for (const r of rcv) { if (r === passer || d.ign[r.id] > t) continue; const h = seen(r, lag); if (idle(h)) continue;
         const q = hyp(h.x - d.x, h.y - d.y); if ((h.vy > 3 || d.run === r && h.y > 6) && h.y > 1.5 && (d.run === r || Math.abs(h.x - z.x) < z.rx * 1.1) && q < k) { if (m) more = true; m = r; k = q; } else if (eAt(h, 0) < 1.15 || eAt(h, 0.6) < 1.05) more = true; }
       if (m && !more) { const h = seen(m, lag); if (d.run !== m) { d.run = m; say(t, `${d.label} läuft mit ${m.label} mit, sonst bedroht niemand seine Zone`); } toPoint(d, clamp(h.x + h.vx * (d.react + 0.15), 0.5, W - 0.5), Math.min(S.back - 0.8, h.y + h.vy * (d.react + 0.1) - 0.3), vm, d.acc, DT, false); return; }
       d.run = null; }
@@ -607,7 +657,7 @@ function simulate(play, defense, sit, team, seed, record) {
       if (d.deep) { if (Math.abs(fx - z.x) > z.rx * 1.2 + 0.5 || fy < z.y - z.ry - 1) continue; const s = -fy + Math.abs(fx - z.x) * 0.25; sx += fx; cnt++; if (s < bs) { bs = s; best = { x: fx, y: fy, vx: h.vx, vy: h.vy }; } }
       else { const e = hyp((fx - z.x) / (z.rx * (1.15 + 0.2 * late)), (fy - z.y) / (z.ry * (1.25 + 0.2 * late))); if (e > 1) continue; cnt++; const s = hyp(fx - d.x, fy - d.y) + e * 3; if (s < bs) { bs = s; best = { x: fx, y: fy, vx: h.vx, vy: h.vy }; } } }
     if (!best && t > 0.9 && phase === 'live') { /* leere Zone: nächsten freien Mann übernehmen. Wer zu hart in seiner Zone bleibt, lässt ihn laufen */
-      let fr = null, k = 1.95; for (const r of recs) { if (r === passer || d.ign[r.id] > t) continue; const h = seen(r, lag); if (idle(h)) continue; const e = hyp((h.x - z.x) / z.rx, (h.y - z.y) / z.ry); if (e > k || d.deep && h.y < z.y - z.ry - 4) continue; if (def.some(o => o !== d && o.job !== 'rush' && dist(o, h) < 3)) continue; k = e; fr = r; }
+      let fr = null, k = 1.95; for (const r of rcv) { if (r === passer || d.ign[r.id] > t) continue; const h = seen(r, lag); if (idle(h)) continue; const e = hyp((h.x - z.x) / z.rx, (h.y - z.y) / z.ry); if (e > k || d.deep && h.y < z.y - z.ry - 4) continue; if (def.some(o => o !== d && o.job !== 'rush' && dist(o, h) < 3)) continue; k = e; fr = r; }
       if (fr) { if (d.stiff) { if (!d.stT) { d.stT = 1; bust('zone', `${d.label} bleibt starr in seiner leeren Zone, ${fr.label} ist daneben frei`); } }
         else { const h = seen(fr, lag); if (d.took !== fr) { d.took = fr; say(t, `${d.label} hat niemanden in der Zone und übernimmt ${fr.label}`); } const u = 0.85; toPoint(d, clamp(tx + (h.x + h.vx * 0.4 - tx) * u, 0.5, W - 0.5), Math.min(S.back - 0.8, ty + (h.y + h.vy * 0.4 + 0.5 - ty) * u), vm, d.acc, DT, true); return; } } }
     if (best) {
@@ -620,7 +670,7 @@ function simulate(play, defense, sit, team, seed, record) {
     }
     if (!d.deep && !best && stay && phase === 'live') { const o = help(d, null, 16); if (o) { if (!d.said.h) { d.said.h = 1; say(t, `${d.label} hat nur Stehende vor sich und sinkt zur Hilfe ab`); } tx = z.x + clamp(o.x + o.vx * 0.5 - z.x, -7, 7) * 0.8; ty = clamp(o.y - 1.5, z.y, z.y + 7); } }
     if (d.deep && (d.sees || stay) && !best && !threat && t > 1) { /* niemand bedroht seine Tiefe: zum nächsten tiefen Weg helfen, sonst etwas nachrücken */
-      let o = null, k = stay ? 18 : 12; for (const r of recs) { if (r === passer || (d.brk[r.id] || 0) >= 0.15 || idle(seen(r, lag))) continue; const h = seen(r, lag), q = Math.abs(h.x - d.x); if (h.y > 4 && q < k) { k = q; o = h; } }
+      let o = null, k = stay ? 18 : 12; for (const r of rcv) { if (r === passer || (d.brk[r.id] || 0) >= 0.15 || idle(seen(r, lag))) continue; const h = seen(r, lag), q = Math.abs(h.x - d.x); if (h.y > 4 && q < k) { k = q; o = h; } }
       const rg = stay ? 9 : 4;
       if (o) { tx += clamp(o.x + o.vx * 0.5 - tx, -rg, rg) * 0.75; ty = Math.max(o.y + 3, z.y - z.ry * 0.6); } else ty = Math.max(9, z.y - 2.5); }
     if (jump) { d.jr = jr; tx = jump.x; ty = Math.max(jump.y + 2, 5); if (!d.said.j) { d.said.j = 1; say(t, `${d.label} springt auf den Break von ${jr.label}`); } }
@@ -632,21 +682,25 @@ function simulate(play, defense, sit, team, seed, record) {
     toPoint(d, c.x + c.vx * tau * lead, c.y + c.vy * tau * lead, d.vmax * (d.cd > 0 ? 0.6 : 1), d.acc, DT, false);
   }
   /* Contain: Außenschulter halten und den Ballträger nach innen zwingen */
-  const hold = d => d.tp === 'agg' ? 4 : d.tp === 'dis' ? 2 : 2.4; // ab hier geht er auf den Läufer
-  function edgeStep(d, c) { toPoint(d, clamp(c.x + c.vx * 0.45 + d.edge * 1.5, 0.5, W - 0.5), Math.max(d.go ? -99 : 0.9, c.y + 2), d.vmax, d.acc, DT, true); }
+  const hold = d => d.tp === 'agg' ? 3 : d.tp === 'dis' ? 1.5 : 1.8; // erst ab hier geht er auf den Läufer, bis dahin hält er die Außenschulter
+  function edgeStep(d, c) { toPoint(d, clamp(c.x + c.vx * 0.45 + d.edge * 1.5, 0.5, W - 0.5), Math.max(d === ballD && d.go ? -99 : 0.9, c.y + 2), d.vmax, d.acc, DT, true); }
   /* Contain am Mann: schnell heran, dann abbremsen und auf den Cut vorbereitet sein. Kostet Zeit gegenüber einem harten Rush. */
   const ctl = (d, c, q) => Math.min(d.vmax, hyp(c.vx, c.vy) * 0.85 + d.vmax * clamp((d.tp === 'agg' ? 0.36 : d.tp === 'dis' ? 0.22 : 0.28) + 0.13 * Math.max(0, q - 1), 0, 1));
   function press(d, c) { if (!canRun() || c.y > 0.3) return chase(d, c, 0.7); const q = dist(d, c), side = d.edge || 0; if (q < 3) d.bal = t + 0.7;
     if (!d.said.c && q < 4) { d.said.c = 1; say(t, `${d.label} läuft ${c.label} kontrolliert an`); }
     /* geht die Bewegung des Läufers voll mit und dosiert nur das Aufrücken; Zielpunkt leicht vor dem Läufer */
-    const gx = c.x + c.vx * 0.25 + side * Math.min(0.8, q * 0.3) - d.x, gy = c.y + c.vy * 0.25 + Math.min(0.6, q * 0.15) - d.y, l = hyp(gx, gy) || 1, cl = d.vmax * clamp((d.tp === 'agg' ? 0.42 : d.tp === 'dis' ? 0.28 : 0.35) + 0.14 * Math.max(0, q - 1), 0, 1), m = clamp(1.25 - q / 8, 0, 1);
+    const gx = c.x + c.vx * 0.25 + side * Math.min(0.8, q * 0.3) - d.x, gy = c.y + c.vy * 0.25 + Math.min(0.6, q * 0.15) - d.y, l = hyp(gx, gy) || 1, cl = d.vmax * clamp((d.tp === 'agg' ? 0.36 : d.tp === 'dis' ? 0.18 : 0.24) + 0.13 * Math.max(0, q - 1), 0, 1), m = clamp(1.25 - q / 8, 0, 1);
     let vx = c.vx * m + gx / l * Math.min(cl, l * 4), vy = c.vy * m + gy / l * Math.min(cl, l * 4); if (d.y > c.y) vy = Math.min(vy, 0); /* gibt keinen Boden preis */ const v = hyp(vx, vy), top = d.vmax * (d.cd > 0 ? 0.6 : 1); if (v > top) { vx *= top / v; vy *= top / v; } steer(d, vx, vy, d.acc, DT); }
   /* Gegenspieler ohne Ball: davor bleiben, spiegeln, bereit für Rückgabe, Lauf oder Route */
-  function offBall(d, g) { toPoint(d, clamp(g.x + g.vx * 0.35 + clamp((passer.x - g.x) * 0.45, -2.2, 2.2), 0.5, W - 0.5), g.y + g.vy * 0.35 + 2.2, ctl(d, g, dist(d, g)), d.acc, DT, true); }
+  function offBall(d, g) { toPoint(d, clamp(g.x + g.vx * 0.35 + clamp((passer.x - g.x) * 0.45, -2.2, 2.2), 0.5, W - 0.5), Math.max(g.y + g.vy * 0.35 + 3.5, Math.min(d.y, 4)), ctl(d, g, dist(d, g)), d.acc, DT, true); }
   /* Bleibt vorn: spiegelt den Ballträger an der LOS und geht erst hin, wenn er kommt */
   function front(d, c) { if (c.y > -1.8 || dist(d, c) < 2) return press(d, c); toPoint(d, clamp(c.x + c.vx * 0.4 + (d.edge || 0), 0.5, W - 0.5), 0.9, d.vmax, d.acc, DT, true); }
   /* Wen nimmt ein Rusher? Der erste nach Zuteilung, weitere den jeweils anderen im Backfield */
-  function aim(d) { if (!back2 || (handed && passer.y > -3.8 && passer.vy > 1.2)) return passer; // Läufer kommt: alle zum Ball
+  /* bleibt beim Abgebenden: im Backfield davor, startet er eine Route, deckt er ihn als Manndecker */
+  function offStep(d) { const g = offT; if (d.job === 'zone' && !(g.vy > 2 && g.y > -3)) return zoneStep(d); /* Zone halten, bis er wirklich losläuft */ if (d.job !== 'man' && g.y < -1.2 && g.vy < 1.5) return offBall(d, g); if (d.job !== 'man' || d.man !== g) { d.job = 'man'; d.man = g; d.zone = null; d.force = 0; say(t, `${d.label} geht mit ${g.label} auf dessen Route mit`); } manStep(d); }
+  /* Verfolgung mit Spuren: Wer nicht der Nächste ist, bleibt auf seiner Seite des Läufers, damit keine Lücke aufgeht */
+  function pursue(d, c) { const q = dist(d, c); if (q < 2.2 || !def.some(o => o !== d && dist(o, c) < q)) return chase(d, c, 0.8); const tau = Math.min(1.5, q / d.vmax), s = Math.sign(d.x - c.x) * Math.min(1.8, q * 0.25); toPoint(d, clamp(c.x + c.vx * tau * 0.8 + s, 0.4, W - 0.4), c.y + c.vy * tau * 0.8 + 0.4, d.vmax * (d.cd > 0 ? 0.6 : 1), d.acc, DT, false); }
+  function aim(d) { if (handed) return passer; if (!back2 || (handed && passer.y > -3.8 && passer.vy > 1.2)) return passer; // Läufer kommt: alle zum Ball
     const oth = [Q, back2, theQB].find(p => p !== passer && p.y < -1);
     if (d === main) return blitz === 'qb' && (theQB !== passer) && !d.free ? theQB : passer;
     return main && main.job === 'rush' && handed && oth && !(blitz === 'qb' && theQB !== passer) ? oth : passer; }
@@ -701,7 +755,7 @@ function simulate(play, defense, sit, team, seed, record) {
         if (l > 0.1) steer(p, dx / l * v, dy / l * v, p.acc * 1.1, DT); else steer(p, 0, 0, p.acc, DT); continue; }
       if (phase === 'pitch' && p === pt.r) { const rem = Math.max(0.05, pt.t0 + pt.T - t), dx = pt.lx - p.x, dy = pt.ly - p.y, l = hyp(dx, dy), v = Math.min(p.vmax, l / rem); if (l > 0.1) steer(p, dx / l * v, dy / l * v, p.acc * 1.1, DT); else steer(p, 0, 0, p.acc, DT); continue; }
       if (p === passer && phase === 'live') {
-        const cs = steps[si];
+        const cs = flow && (handed || faked) && steps[si] && steps[si].k === 'pitch' ? null : steps[si];
         if (cs && cs.k !== 'pitch' && cs.p !== p) { const T = cs.p, dx = T.x - p.x, dy = T.y - p.y, d = hyp(dx, dy), v = hyp(T.vx, T.vy); // zum Mesh-Punkt entgegengehen, wenn der Weg des Mitspielers zu weit vorbeiführt
           if (v > 1.5 && d < 4.5 && dx * T.vx + dy * T.vy < 0.5 && T.y < -0.6) { const k = Math.max(0, -(dx * T.vx + dy * T.vy) / (v * v)), mx = dx + T.vx * k, my = dy + T.vy * k, m = hyp(mx, my); if (m > 1.6) { steer(p, mx / m * 4.5, my / m * 4.5, p.acc, DT); continue; } } }
         if (steps.length && p.wi < p.wps.length && p.wps[p.wi].y > -0.6 && !(canRun() && fin !== 'pass') && nearD(p) > 2.8) { steer(p, 0, 0, p.acc, DT); continue; }
@@ -714,7 +768,7 @@ function simulate(play, defense, sit, team, seed, record) {
         if (p.y > -0.4) { p.y = -0.4; p.vy = 0; } p.x = clamp(p.x, 0.5, W - 0.5); continue;
       }
       if (p.isQB && !handed) { steer(p, 0, 0, p.acc, DT); continue; }
-      p.hold = phase !== 'run' && phase !== 'air' && steps.some((q, i) => i >= si && q.p === p && q.k === 'pitch');
+      p.hold = phase !== 'run' && phase !== 'air' && steps.some((q, i) => i >= si && q.p === p && q.k === 'pitch') && !(flow && (handed || faked) && t - Math.max(holdT, fakeT) > 1.3 && phase === 'live');
       if (p.hold && p.wi < p.wps.length && p.wps[p.wi].y > -0.6) { steer(p, 0, 0, p.acc, DT); continue; } // wartet hinter der LOS auf den Ball
       if (phase === 'run' && p.done) { steer(p, 0, 0, p.acc, DT); continue; }
       /* Optionsrouten */
@@ -742,13 +796,17 @@ function simulate(play, defense, sit, team, seed, record) {
     if (phase === 'live') { manSwitches(); zoneHandoffs(); }
     if (phase === 'live' || phase === 'pitch') for (const d of def) {
       if (lured(d)) continue;
+      if (d.hes > 0 && !(d.bite > 0)) { d.hes -= DT; steer(d, 0, 0, d.acc, DT); continue; }
       if (d.spy) { if (handed || faked) { if (t < fakeT + 0.12 + 0.4 * d.react) { steer(d, 0, 0, d.acc, DT); continue; } d.spy = false; d.job = 'rush'; d.man = null; d.delay = 0; d.force = 0; d.breakT = 0; say(t, `${d.label} blitzt von der LOS`); }
         else if (t < 0.55) { steer(d, 0, 0, d.acc, DT); continue; } else if (si >= steps.length) d.spy = false; } // kein Ballwechsel: zurück in die Coverage
       if (d.bite > 0 && biteP && d.job !== 'rush') { chase(d, biteP, 0.2); // nach dem Fake dürfen alle über die LOS (7-1-4-f)
-        if (d.bite <= DT * 1.5 && d.y < 2 && dist(d, passer) < 6) { d.job = 'rush'; d.man = null; say(t, `${d.label} rusht nach dem Fake den QB`); } continue; }
-      if (handed && t > fakeT + d.breakT && (d.man === passer || d.job === 'rush')) { if (d.job === 'rush') { if (rushOff(d)) continue; if (d.job === 'rush' && !fill(d, passer)) press(d, passer); else if (d.job === 'man') manStep(d); continue; }
+        if (d.bite <= DT * 1.5 && (handed || faked) && d.y < 2 && biteP !== passer && dist(biteP, passer) < 6 && dist(d, passer) < 6) { d.job = 'rush'; d.man = null; say(t, `${d.label} rusht nach dem Fake den QB`); } continue; }
+      if (handed && d === offD && offT !== passer) { offStep(d); continue; }
+      if (handed && t > fakeT + d.breakT && (d.man === passer || d.job === 'rush')) { if (d.job === 'rush') { if (!fill(d, passer)) press(d, passer); continue; }
+        if (d !== ballD) { front(d, passer); continue; }
         if (!d.said.g) { d.said.g = 1; say(t, d.go ? `${d.label} geht auf ${passer.label} ins Backfield` : `${d.label} bleibt vorn gegen ${passer.label}`); } if (d.go || !canRun()) press(d, passer); else front(d, passer); continue; }
       if (d.force && d.edge && dist(d, passer) > hold(d)) { edgeStep(d, passer); continue; }
+      if (d.force && d !== ballD && ballD && passer.y < -0.8) { d.edge = d.edge || (d.x >= passer.x ? 1 : -1); edgeStep(d, passer); continue; } // Contain: der Ballträger gehört dem ersten Mann
       if (d.force && dist(d, passer) < 2.6) { press(d, passer); continue; }
       if (d.force) { toPoint(d, clamp(passer.x + passer.vx * 0.45, 0.5, W - 0.5), Math.max(0.8, passer.y + 1.2), d.vmax, d.acc, DT, true); continue; }
       if (d.job === 'rush' && blitz === 'qb' && rushOff(d)) continue;
@@ -764,7 +822,8 @@ function simulate(play, defense, sit, team, seed, record) {
       if (t < holderSince + (d.breakT2 || 0)) { if (d.job === 'man' && d.man !== holder) manStep(d); else if (d.job === 'zone') zoneStep(d); else if (d.job === 'rush') chase(d, prev, 0.3); else chase(d, holder, 0.4); }
       else if (d.force && d.edge && holder.y < 1.5 && dist(d, holder) > hold(d)) edgeStep(d, holder);
       else if (holder === passer && !th && holder.y < 0.3 && dist(d, holder) < 5) { press(d, holder); }
-      else if (!fill(d, holder)) chase(d, holder, 0.8);
+      else if (!th && d === offD && holder !== offT && holder.y < -1) offStep(d);
+      else if (!fill(d, holder)) { if (th) chase(d, holder, 0.8); else pursue(d, holder); }
     }
     if (phase === 'live' && !handed && !faked) for (const d of def) if (d.job !== 'rush' && d.y < 0.3) { d.y = 0.3; if (d.vy < 0) d.vy = 0; } // 7-1-4-f
     for (const p of all) { p.y = clamp(p.y, S.own - EZ + 0.3, S.back + 0.5); if (p.side === 'd') p.x = clamp(p.x, 0, W); }
@@ -779,17 +838,19 @@ function simulate(play, defense, sit, team, seed, record) {
       if (sacked) { say(t, passer === Q ? `Sack durch ${sacked.label}` : `Flag von ${passer.label} hinter der LOS gezogen (${sacked.label})`); finish('sack', Math.min(passer.y, -0.5)); snap(); break; }
       if (t >= RULES.passClock && !handed) { // 7-1-3-g: Uhr endet mit Wurf oder Handoff
         say(t, 'Passzeit abgelaufen'); finish('sack', 0, { clock: true }); snap(); break; }
-      const waiting = si < steps.length;
+      const waiting = si < steps.length && !(flow && (handed || faked || steps[si].k === 'pitch'));
       if (!waiting && !reads.length && canRun()) startRun(`${passer.label} läuft`);
       else if (!waiting && guard % 2 === 0 && t - readT0 > 0.8 && reads.length) {
+        if (!cov2 && t > 0.8) { cov2 = true; const was = cov; cov = guess(clamp(0.9 + 0.003 * (passer.r.decision - 75), 0.7, 0.98)); if (cov !== was) { reads = order(); say(t, `${passer === Q ? qn : passer.label} erkennt ${cov ? CN[cov] : 'eine Mischdeckung'}`); } const h = reads[0]; if (h.hot && h.hot === cov) say(t, `Hot gegen ${CN[cov]}: ${h.label} zuerst`); }
         if (t - noiseT > 0.35) { noiseT = t; for (const r of reads) { evNoise[r.id] = R.g() * 1.5 / decSkill(passer); spot[r.id] = R() < 0.3 * decSkill(passer); } }
         const el = t - readT0, dwell = 0.5 / decSkill(passer), idx = Math.min(reads.length - 1, Math.floor(Math.max(0, el - base) / dwell));
         const cur = reads[idx]; if (cur.dm && cur.dm.st < 2 && t < 3 && (cur.dm.w = (cur.dm.w || 0) + 1) < 12) readT0 += 2 * DT; if (cur.id !== eyeId) { eyeId = cur.id; lastEye = cur; say(t, `${passer === Q ? qn : passer.label} liest ${idx + 1}. ${cur.label}`); }
         const press = td < 3.6, imminent = td < 1.7; let best = null;
         for (let i = 0; i < reads.length; i++) { const late = i > idx && !imminent; if (late && !spot[reads[i].id]) continue; const e = evaluate(reads[i], passer); if (!e || late && e.m < 3.2) continue;
-          e.score = e.ev + evNoise[reads[i].id] - (i < idx ? 0.8 : 0) - (late ? 0.5 : i > idx ? 2.5 : 0); if (!best || e.score > best.score) best = e; }
+          e.score = e.ev + prioV(reads[i], el) + evNoise[reads[i].id] - (i < idx ? 0.8 : 0) - (late ? 0.5 : i > idx ? 2.5 : 0); if (!best || e.score > best.score) best = e; }
         const needV = value(S.need) * 0.55; let thr = Math.min(5.8, Math.max(4.5, needV)) - Math.max(0, el - 1.4) * 2.2; if (press) thr -= 2.5; thr = Math.max(thr, imminent ? -1 : 1.2);
         if (S.down >= 4 && imminent) thr = -6; if (el > 4) thr = -3;
+        if (flow && canRun() && !imminent && t - holdT > 0.35 && passer.y > -2.6) { const ry = runY(passer.x, passer.y, passer.vmax, 0); if (ry + 0.8 * R.g() > 4.5 && value(Math.min(ry, 14)) > (best ? best.score : -9) - 0.5) { startRun(`${passer.label} sieht die Lücke und läuft`); snap(); continue; } }
         if (fin === 'option' && canRun()) { // Lauf-Pass-Option: Laufweg gegen besten Wurf abwägen
           const ry = runY(passer.x, passer.y, passer.vmax, 0), rs = value(Math.min(ry, 14)) * 0.9 + 0.8 * R.g() / decSkill(passer), bs = best ? best.score : -9, edge = passer.y > -1 || imminent;
           if (rs > bs && (rs > thr || (edge && rs > 0.8))) { startRun(`${passer.label} entscheidet sich für den Lauf`); snap(); continue; } }
@@ -1167,7 +1228,7 @@ const API = { plays, defenses }; if (typeof module !== 'undefined') module.expor
 </script><script>(function () {
 'use strict';
 const E = Engine, W = E.W, $ = (s, r) => (r || document).querySelector(s), $$ = (s, r) => [...(r || document).querySelectorAll(s)];
-const VERSION = '1.10', phone = () => innerWidth <= 760, coarse = matchMedia('(pointer:coarse)').matches, HIT = coarse ? 1.6 : 1; // größere Trefferfläche für Finger
+const VERSION = '1.11', phone = () => innerWidth <= 760, coarse = matchMedia('(pointer:coarse)').matches, HIT = coarse ? 1.6 : 1; // größere Trefferfläche für Finger
 const main = $('#main'), clone = o => JSON.parse(JSON.stringify(o)), uid = p => p + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = (v, d = 1) => Number.isFinite(v) ? v.toFixed(d).replace('.', ',') : '–', pc = v => Number.isFinite(v) ? Math.round(v * 100) + ' %' : '–';
@@ -1194,7 +1255,7 @@ const LV = { weak: ['schwächer (−10)', -10], even: ['auf Augenhöhe', 0], top
 const fresh = () => ({ v: 2, plays: clone(Defaults.plays), defenses: clone(Defaults.defenses), team: { off: {}, def: {} }, sit: { yard: 5, down: 1 }, pick: { p: null, d: null }, react: { m: 'auto', mix: [25, 34, 30, 11] }, flaw: { s: 'real', a: 'real' }, lvl: { s: 'even', a: 'even' }, moves: true, offOut: {}, defOut: {} });
 /* Fremde / alte Dateien in ein gültiges Format bringen */
 const num = (v, d) => Number.isFinite(+v) && v !== null && v !== '' ? +v : d;
-const normPath = p => { const b = E.ballPath(p); return { steps: b.steps.filter(q => q && ['pitch', 'handoff', 'fake'].includes(q.k) && ['Q', 'C', 'X', 'Y', 'Z'].includes(q.to)).slice(0, 5).map(q => ({ k: q.k, to: q.to, opt: q.k !== 'fake' && !!q.opt, t: E.clamp(num(q.t, 0.4), 0, 3) })), fin: ['pass', 'run', 'option'].includes(b.fin) ? b.fin : 'pass' }; };
+const normPath = p => { const b = E.ballPath(p); return { steps: b.steps.filter(q => q && ['pitch', 'handoff', 'fake'].includes(q.k) && ['Q', 'C', 'X', 'Y', 'Z'].includes(q.to)).slice(0, 5).map(q => ({ k: q.k, to: q.to, opt: q.k !== 'fake' && !!q.opt, t: E.clamp(num(q.t, 0.4), 0, 3) })), fin: ['pass', 'run', 'option', 'flow'].includes(b.fin) ? b.fin : 'pass' }; };
 const normReact = r => { const d = [25, 34, 30, 11], M = r && Array.isArray(r.mix) && r.mix.length === 4 ? r.mix.map((v, i) => E.clamp(num(v, d[i]), 0, 100)) : d; return { m: r && ['mix', 'cover', 'one', 'two', 'no'].includes(r.m) ? r.m : 'auto', mix: M.some(v => v > 0) ? M : d }; };
 const normSnap = v => ['X', 'Y', 'Z'].includes(v) ? v : null;
 const normPaths = L => (Array.isArray(L) ? L : []).filter(b => b && typeof b === 'object').slice(0, 8).map((b, i) => ({ name: String(b.name || 'Ballweg ' + (i + 2)).slice(0, 60), ...normPath({ steps: Array.isArray(b.steps) ? b.steps : [], fin: b.fin }), snapTo: normSnap(b.snapTo), first: ['Q', 'C', 'X', 'Y', 'Z'].includes(b.first) ? b.first : null }));
@@ -1205,7 +1266,7 @@ function normalize(s) {
   const img = i => i && typeof i.src === 'string' && /^data:image\/(png|jpeg|webp|gif);/.test(i.src) ? { src: i.src, x: num(i.x, 0), y: num(i.y, 25), w: num(i.w, 25), h: num(i.h, 32), op: num(i.op, .5) } : null;
   const plays = s.plays.filter(p => p && Array.isArray(p.players) && ['Q', 'C', 'X', 'Y', 'Z'].every(i => p.players.some(q => q.id === i))).map(p => ({ id: String(p.id || uid('p')), name: String(p.name || 'Play'), tags: String(p.tags || ''), notes: String(p.notes || ''),
     ...normPath(p), snapTo: normSnap(p.snapTo), paths: normPaths(p.paths), image: img(p.image),
-    players: ['Q', 'C', 'X', 'Y', 'Z'].map(i => { const q = p.players.find(k => k.id === i); return { id: i, label: i, ...pt(q), route: (q.route || []).map(pt).slice(0, 40), alts: (Array.isArray(q.alts) ? q.alts : []).filter(a => a && Array.isArray(a.route) && a.route.length).slice(0, 3).map(a => ({ k: E.clamp(Math.round(num(a.k, 0)), 0, (q.route || []).length), route: a.route.map(pt).filter(Boolean).slice(0, 40), end: a.end === 'sit' ? 'sit' : 'go', wait: E.clamp(num(a.wait, 0), 0, 3) })), read: num(q.read, 0), end: q.end === 'sit' ? 'sit' : 'go', option: ['sitzone', 'choice'].includes(q.option) ? q.option : 'none', move: ['clean', 'jab', 'wiggle', 'split'].includes(q.move) ? q.move : 'auto', delay: num(q.delay, 0), motion: pt(q.motion) || null, via: q.motion && Array.isArray(q.via) ? q.via.map(pt).filter(Boolean).slice(0, 6) : [], mset: !!q.mset, note: String(q.note || '') }; }) }));
+    players: ['Q', 'C', 'X', 'Y', 'Z'].map(i => { const q = p.players.find(k => k.id === i); return { id: i, label: i, ...pt(q), route: (q.route || []).map(pt).slice(0, 40), alts: (Array.isArray(q.alts) ? q.alts : []).filter(a => a && Array.isArray(a.route) && a.route.length).slice(0, 3).map(a => ({ k: E.clamp(Math.round(num(a.k, 0)), 0, (q.route || []).length), route: a.route.map(pt).filter(Boolean).slice(0, 40), end: a.end === 'sit' ? 'sit' : 'go', wait: E.clamp(num(a.wait, 0), 0, 3) })), read: num(q.read, 0), prio: ['first', 'last'].includes(q.prio) ? q.prio : null, hot: ['man', 'zone'].includes(q.hot) ? q.hot : null, end: q.end === 'sit' ? 'sit' : 'go', option: ['sitzone', 'choice'].includes(q.option) ? q.option : 'none', move: ['clean', 'jab', 'wiggle', 'split'].includes(q.move) ? q.move : 'auto', delay: num(q.delay, 0), motion: pt(q.motion) || null, via: q.motion && Array.isArray(q.via) ? q.via.map(pt).filter(Boolean).slice(0, 6) : [], mset: !!q.mset, note: String(q.note || '') }; }) }));
   const defenses = s.defenses.filter(d => d && Array.isArray(d.players) && d.players.length === 5).map(d => ({ id: String(d.id || uid('d')), name: String(d.name || 'Defense'), notes: String(d.notes || ''), weight: Math.max(0, num(d.weight, 1)), man: ['run', 'pass'].includes(d.man) ? d.man : 'auto', los: ['cover', 'one', 'two', 'no'].includes(d.los) ? d.los : 'auto', blitz: ['qb', 'ball'].includes(d.blitz) ? d.blitz : 'auto', zshift: d.zshift !== false, err: E.clamp(num(d.err, 1), 0, 3), image: img(d.image),
     players: d.players.map((q, i) => ({ id: String(q.id || 'D' + i), label: String(q.label || q.id || 'D' + i).slice(0, 3), ...pt(q), job: ['man', 'zone', 'rush'].includes(q.job) ? q.job : 'zone', target: /^(#[1-4]|[CXYZ])$/.test(q.target) ? q.target : 'auto', lev: q.lev === 'out' ? 'out' : 'in', align: q.align !== false, temper: ['agg', 'dis', 'rnd'].includes(q.temper) ? q.temper : 'neu', inv: ['go', 'stay'].includes(q.inv) ? q.inv : 'auto', delay: num(q.delay, 0),
       zone: q.zone ? { ...pt(q.zone), rx: num(q.zone.rx, 5), ry: num(q.zone.ry, 5) } : null, note: String(q.note || '') })) }));
@@ -1257,7 +1318,7 @@ class Field {
       (q.alts || []).forEach((a, i, L) => { this.path([a.k ? q.route[a.k - 1] || s : s, ...a.route], c, { dash: [3, 5], end: a.end, a: o.a, w: 2 }); if (L.length > 1 && a.route.length) { const e = a.route[a.route.length - 1], g = this.g; g.font = '600 11px system-ui'; g.fillStyle = c; g.textAlign = 'center'; g.fillText(i + 1, this.X(e.x) + 11, this.Y(e.y) + 4); } });
       if (q.route.length) this.path([s, ...q.route], c, { end: q.end, a: o.a, w: o.sel === q.id ? 3.5 : 2.5 });
       if (q.option !== 'none' && q.route.length) { const e = q.route[q.route.length - 1], g = this.g; g.fillStyle = c; g.font = '600 11px system-ui'; const rt = e.x > 18; g.textAlign = rt ? 'right' : 'left'; g.fillText(q.option === 'choice' ? 'Choice' : 'Zone: setzen', this.X(e.x) + (rt ? -9 : 9), this.Y(e.y) - 8); } }
-    if (!o.noMen) for (const q of p.players) { this.man(q, COL[q.id], q.id, { sel: o.sel === q.id }); if (q.read) { const g = this.g, r = Math.max(9, this.k * .62), x = this.X(q.x) + (q.x > W - 2 ? -1 : 1) * (r * .75 + 5), y = this.Y(q.y) + r * .75 + 4; g.fillStyle = '#fff'; g.strokeStyle = '#191919'; g.lineWidth = 1.2; g.beginPath(); g.arc(x, y, 7, 0, 7); g.fill(); g.stroke(); g.fillStyle = '#191919'; g.font = '700 10px system-ui'; g.textAlign = 'center'; g.fillText(q.read, x, y + 3.5); }
+    if (!o.noMen) for (const q of p.players) { this.man(q, COL[q.id], q.id, { sel: o.sel === q.id }); if (q.read) { const g = this.g, r = Math.max(9, this.k * .62), x = this.X(q.x) + (q.x > W - 2 ? -1 : 1) * (r * .75 + 5), y = this.Y(q.y) + r * .75 + 4; g.fillStyle = '#fff'; g.strokeStyle = '#191919'; g.lineWidth = 1.2; g.beginPath(); g.arc(x, y, 7, 0, 7); g.fill(); g.stroke(); g.fillStyle = '#191919'; g.font = '700 10px system-ui'; g.textAlign = 'center'; g.fillText(q.read, x, y + 3.5); if (q.hot) { const hx = x + (q.x > W - 2 ? -13 : 13); g.fillStyle = '#c22a2b'; g.beginPath(); g.arc(hx, y, 6.5, 0, 7); g.fill(); g.fillStyle = '#fff'; g.fillText(q.hot === 'man' ? 'M' : 'Z', hx, y + 3.5); } }
       const k = p.steps.map((s, i) => s.to === q.id ? `${i + 1} ${KN[s.k]}${s.opt ? '?' : ''}` : '').filter(Boolean).join(', '); if (k) { const g = this.g; g.font = '600 11px system-ui'; g.textAlign = 'center'; const x = this.X(q.x), y = this.Y(q.y) + Math.max(9, this.k * .62) + 14, wd = g.measureText(k).width + 8; g.fillStyle = '#7a3b10'; g.fillRect(x - wd / 2, y - 10, wd, 14); g.fillStyle = '#fff'; g.fillText(k, x, y + 1); } } }
   defense(d, o) { o = o || {}; for (const q of d.players) if (q.job === 'zone') this.zone(q.zone, o.sel === q.id);
     if (!o.noMen) for (const q of d.players) { if (q.job === 'zone') this.path([q, q.zone], DCOL, { a: 0.5, w: 1.5, dash: [3, 3], end: 'none' }); if (q.job === 'rush') this.path([q, { x: q.x + (12.5 - q.x) * 0.45, y: q.y - 4.5 }], '#c22a2b', { w: 2 }); this.man(q, q.job === 'rush' ? '#c22a2b' : DCOL, q.label, { def: true, sel: o.sel === q.id });
@@ -1265,6 +1326,11 @@ class Field {
 }
 const imgs = {}; function image(src, cb) { let i = imgs[src]; if (!i) { i = imgs[src] = new Image(); i.onload = cb; i.src = src; } return i; }
 const cur = k => { const L = k === 'off' ? st.plays : st.defenses; return L.find(p => p.id === sel[k]) || (sel[k] = L[0].id, L[0]); };
+
+/* Lupe beim Ziehen mit dem Finger: zeigt die Stelle unter dem Daumen versetzt und vergrößert */
+function loupe(F, x, y, fx, fy) { const g = F.g, c = F.c, d = c.width / F.w, R = 58, z = 1.9, q = R / z; let cx = fx, cy = fy - 118; if (cy < R + 4) { cy = Math.max(R + 4, Math.min(fy, F.h - R - 4)); cx = fx + (fx > F.w / 2 ? -118 : 118); } cx = Math.max(R + 4, Math.min(F.w - R - 4, cx));
+  const t = loupe.c || (loupe.c = document.createElement('canvas')), n = Math.round(2 * R * d); t.width = t.height = n; const h = t.getContext('2d'); h.fillStyle = '#fff'; h.fillRect(0, 0, n, n); h.drawImage(c, (x - q) * d, (y - q) * d, 2 * q * d, 2 * q * d, 0, 0, n, n);
+  g.save(); g.beginPath(); g.arc(cx, cy, R, 0, 7); g.clip(); g.drawImage(t, cx - R, cy - R, 2 * R, 2 * R); g.strokeStyle = '#191919'; g.lineWidth = 1; g.beginPath(); for (const [a, b] of [[-15, -5], [5, 15]]) { g.moveTo(cx + a, cy); g.lineTo(cx + b, cy); g.moveTo(cx, cy + a); g.lineTo(cx, cy + b); } g.stroke(); g.restore(); g.strokeStyle = '#191919'; g.lineWidth = 2; g.beginPath(); g.arc(cx, cy, R, 0, 7); g.stroke(); }
 
 /* ---------- Regelprüfung ---------- */
 function checkPlay(p) { const w = [], P = id => p.players.find(q => q.id === id), S = E.situation(st.sit);
@@ -1274,7 +1340,8 @@ function checkPlay(p) { const w = [], P = id => p.players.find(q => q.id === id)
   p.steps.forEach((q, i) => { if (q.to === hold) w.push(`Ballweg Schritt ${i + 1}: ${q.to} hat den Ball schon.`); if (q.k === 'handoff' && q.to === 'C') w.push('Der Center darf den Ball nicht durch einen Handoff nach vorne zurückbekommen (7-1-5-b). Ein Rückwärtspass ist erlaubt.'); if (q.k !== 'fake') hold = q.to; });
   if (p.fin === 'run' && S.noRun && ex.some(q => !q.opt)) w.push('Aktuelle Situation liegt in der No-Run-Zone: Laufspielzug nicht erlaubt.');
   const needRead = !(ex.length && p.fin === 'run' && !ex[0].opt); if (needRead && !p.players.some(q => q.read > 0 && (q.id !== 'Q' || ex.length || p.snapTo) && q.id !== p.snapTo)) w.push('Kein Anspielziel: mindestens ein Receiver braucht einen Read.');
-  if (p.steps.length && !w.length) { const miss = {}; for (let s = 0; s < 12; s++) for (const i of E.simulate({ ...p, call: 'Grundplay' }, st.defenses[0], { yard: 15, down: 1 }, null, s * 7919 + 5).skip) miss[i] = (miss[i] || 0) + 1; // kurzer Probelauf
+  if (ex.length) for (const q of p.players) if (q.id !== 'Q' && q.id !== p.snapTo && !q.motion && q.y > -1.5 && !p.steps.some(z => z.to === q.id) && q.route.length && q.route[0].y < -2.4) w.push(`${q.id} geht hinter die Line of Scrimmage, kommt im Ballweg aber nicht vor. Soll ${q.id} den Ball bekommen können, ergänze einen Pitch. Täuscht ${q.id} nur an, wähle Fake.`);
+  if (p.steps.length && !w.length && p.fin !== 'flow') { const miss = {}; for (let s = 0; s < 12; s++) for (const i of E.simulate({ ...p, call: 'Grundplay' }, st.defenses[0], { yard: 15, down: 1 }, null, s * 7919 + 5).skip) miss[i] = (miss[i] || 0) + 1; // kurzer Probelauf
     for (const i in miss) if (miss[i] >= 6) { const q = p.steps[i]; w.push(`Ballweg Schritt ${+i + 1} klappt meist nicht: ${q.to} ist nicht rechtzeitig ${q.k === 'pitch' ? 'hinter dem Ballträger' : 'direkt neben dem Ballträger und hinter der Line of Scrimmage'}.`); } }
   return w; }
 function checkDef(d) { const w = [], r = d.players.filter(q => q.job === 'rush'); r.forEach(q => { if (q.y < E.RULES.rushDist) w.push(`Rusher ${q.label} steht näher als 7 yd – in der Simulation startet er bei 7 yd.`); }); if (r.length > E.RULES.maxRushers) w.push('Mehr als zwei Rusher: nur zwei können das Wegerecht anmelden.'); d.players.forEach(q => { if (q.y < 0) w.push(`${q.label} steht jenseits der Line of Scrimmage.`); }); return w; }
@@ -1282,6 +1349,8 @@ function checkDef(d) { const w = [], r = d.players.filter(q => q.job === 'rush')
 /* ---------- Anweisungstext -> Einstellungen ---------- */
 function parseOff(q, text) { const t = text.toLowerCase().replace(/,(\d)/g, '.$1'), got = []; let m;
   if ((m = t.match(/(\d)\s*\.\s*(?:read|anspiel|option\b)/) || t.match(/read\s*(\d)/))) { q.read = +m[1]; got.push(m[1] + '. Read'); } else if (/kein read|decoy|nur räumen|clear ?out/.test(t)) { q.read = 0; got.push('kein Anspielziel'); }
+  if ((m = t.match(/(?:^|[^a-zäöü])(mann?|zone)[- ]?hot/) || t.match(/hot (?:gegen |vs\.? ?)?(mann?|zone)/))) { q.hot = m[1] === 'zone' ? 'zone' : 'man'; got.push(q.hot === 'man' ? 'Hot gegen Mann' : 'Hot gegen Zone'); }
+  if (/wunschziel|primär/.test(t)) { q.prio = 'first'; got.push('Wunschziel'); } else if (/check ?down|notlösung/.test(t)) { q.prio = 'last'; got.push('Checkdown'); }
   if ((m = t.match(/(?:verzöger|delay|wart)\D{0,18}(\d+(?:\.\d+)?)/) || t.match(/(\d+(?:\.\d+)?)\s*(?:s|sek\w*)\s*(?:warten|verzöger|delay)/))) { q.delay = Math.min(3, +m[1]); got.push(`${nf(q.delay)} s Verzögerung`); }
   if (/choice|hebel|leverage|weg vom verteidiger/.test(t)) { q.option = 'choice'; got.push('Choice-Route'); }
   else if (/zone/.test(t) && /setz|sitz|settle|sit\b|loch|fenster/.test(t)) { q.option = 'sitzone'; got.push('gegen Zone setzen, gegen Man weiter'); }
@@ -1296,8 +1365,8 @@ function parseDef(q, text) { const t = text.toLowerCase().replace(/,(\d)/g, '.$1
   return got; }
 function parsePath(p, text) { const m = text.match(/ballweg\s*:\s*([^\n]+)/i); if (!m) return null; const steps = [], re = /(rückwärtspass|rückpass|pitch|handoff|übergabe|fake)\s*(?:an|auf|zu)?\s*(?:den\s+)?(qb|[qcxyz])\b\s*(\?|option(?:al)?\b|read\b)?/gi; let q;
   while ((q = re.exec(m[1])) && steps.length < 5) steps.push({ k: /fake/i.test(q[1]) ? 'fake' : /handoff|übergabe/i.test(q[1]) ? 'handoff' : 'pitch', to: q[2][0].toUpperCase(), opt: !!q[3] && !/fake/i.test(q[1]), t: 0.4 });
-  if (!steps.length) return null; const rest = m[1].replace(re, ' ').toLowerCase(); p.steps = steps; p.fin = /lauf.{0,8}pass|pass.{0,8}lauf|option/.test(rest) ? 'option' : /lauf|run/.test(rest) ? 'run' : 'pass'; return pathText(p); }
-const KN = { pitch: 'Pitch', handoff: 'Handoff', fake: 'Fake' }, FN = { pass: 'Pass', run: 'Lauf', option: 'Lauf oder Pass' };
+  if (!steps.length) return null; const rest = m[1].replace(re, ' ').toLowerCase(); p.steps = steps; p.fin = /frei|kann|flow/.test(rest) ? 'flow' : /lauf.{0,8}pass|pass.{0,8}lauf|option/.test(rest) ? 'option' : /lauf|run/.test(rest) ? 'run' : 'pass'; return pathText(p); }
+const KN = { pitch: 'Pitch', handoff: 'Handoff', fake: 'Fake' }, FN = { pass: 'Pass', run: 'Lauf', option: 'Lauf oder Pass', flow: 'freier Ablauf' };
 const pathText = p => (p.snapTo ? ['Snap an ' + p.snapTo] : []).concat(p.steps.map(q => `${KN[q.k]} ${q.to === 'Q' ? 'QB' : q.to}${q.opt ? ' (Read)' : ''}`)).concat(p.steps.some(q => q.k !== 'fake') ? FN[p.fin] : 'Pass').join(' → ');
 /* Zwei nebeneinander im Backfield, Snap in die Mitte: Wer nimmt, und was dann passiert, ist vor dem Snap abgesprochen */
 const partner = o => { const Q = o.players.find(q => q.id === 'Q'); return o.players.find(q => ['X', 'Y', 'Z'].includes(q.id) && !q.motion && q.y < -1.5 && Math.hypot(q.x - Q.x, q.y - Q.y) < 4); };
@@ -1306,7 +1375,7 @@ function twoBack(o) { const m = partner(o); if (!m) return 0; const y = m.id, h 
   const own = new Set([pathSig(o), ...N.map(pathSig)]), old = (o.paths || []).filter(b => !own.has(pathSig(b))); o.paths = N.filter(b => pathSig(b) !== pathSig(o)).concat(old).slice(0, 8); const Q = o.players.find(q => q.id === 'Q'); if (!Q.read && Q.route.some(w => w.y > 0)) Q.read = Math.min(5, Math.max(0, ...o.players.map(q => q.read)) + 1); return o.paths.length; }
 let callsOpen = false; function pathHTML(o) { const ex = o.steps.some(q => q.k !== 'fake'); const N = E.calls(o); return `<h3>Ballweg im Backfield</h3><label style="margin:0 0 6px">Snap an<select id="st0">${opt('', 'QB', o.snapTo || '')}${['X', 'Y', 'Z'].map(j => opt(j, j, o.snapTo || '')).join('')}</select></label>${o.steps.length ? o.steps.map((q, i) => `<div class="step"><b>${i + 1}.</b><select data-sk="${i}" aria-label="Art">${opt('pitch', 'Rückwärtspass', q.k)}${opt('handoff', 'Handoff', q.k)}${opt('fake', 'Handoff-Fake', q.k)}</select><select data-st="${i}" aria-label="Mitspieler">${['Q', 'C', 'X', 'Y', 'Z'].map(j => opt(j, 'an ' + (j === 'Q' ? 'QB' : j), q.to)).join('')}</select><button data-sx="${i}" aria-label="Schritt entfernen">✕</button>
     ${q.k !== 'fake' ? `<label class="wide"><input type="checkbox" data-so="${i}" ${q.opt ? 'checked' : ''}><span>Option: Ballträger liest und entscheidet</span></label>` : ''}${q.k === 'pitch' ? `<label class="wide"><span>frühestens nach</span><input type="number" data-sd="${i}" min="0" max="3" step=".1" value="${q.t}"><span>s Ballbesitz</span></label>` : ''}</div>`).join('') : `<p class="mut" style="margin:0">${o.snapTo || 'Der QB'} wirft direkt.</p>`}
-    <div class="btns">${o.steps.length < 5 ? '<button id="sa">Schritt hinzufügen</button>' : ''}</div>${ex ? `<label>Letzter Ballträger<select id="fn">${opt('pass', 'wirft (Vorwärtspass)', o.fin)}${opt('run', 'läuft', o.fin)}${opt('option', 'Option: läuft oder wirft', o.fin)}</select></label>` : ''}
+    <div class="btns">${o.steps.length < 5 ? '<button id="sa">Schritt hinzufügen</button>' : ''}</div>${ex ? `<label>Ablauf / letzter Ballträger<select id="fn">${opt('pass', 'wirft (Vorwärtspass)', o.fin)}${opt('run', 'läuft', o.fin)}${opt('option', 'Option: läuft oder wirft', o.fin)}${opt('flow', 'freier Ablauf: jeder Schritt kann, keiner muss', o.fin)}</select></label>` : ''}
     ${partner(o) ? `<div class="btns"><button id="tb">Calls für zwei im Backfield anlegen</button></div><p class="mut">Snap in die Mitte: QB oder ${partner(o).id} nimmt. Danach direkt Routen, Read/RPO oder Übergabe. „Grundplay“ ist der Ballweg oben.</p>` : ''}
     ${N.length > 1 || o.steps.length || o.snapTo ? `<details id="cd" ${callsOpen ? 'open' : ''}><summary><b>Calls des QB</b>${N.length > 1 ? ` (${N.length})` : ''}</summary>${N.length > 1 ? `<p class="mut" style="margin:4px 0 6px">${N.map(c => esc(c.name)).join(' · ')}</p>` : ''}${(o.paths || []).map((b, i) => `<div class="step" style="grid-template-columns:1fr auto"><span>${esc(b.name)}<br><span class="mut">${esc(pathText(b))}</span></span><button data-px="${i}" aria-label="Call entfernen">✕</button><button class="wide" data-pt="${i}" title="Tauscht mit dem Ballweg oben">Als Grundplay nehmen</button></div>`).join('')}${(o.paths || []).length < 8 && (o.steps.length || o.snapTo) ? '<div class="btns"><button id="pa">Ballweg oben als weiteren Call merken</button></div>' : ''}</details>` : ''}`; }
 function parseReads(p, text) { const m = text.match(/(?:reads?|reihenfolge|progression)\s*:?\s*((?:[QCXYZ]\s*(?:→|->|>|,|-|–|dann)\s*)+[QCXYZ])\b/i); if (!m) return null; const o = m[1].toUpperCase().replace(/DANN/g, ' ').match(/[QCXYZ]/g); p.players.forEach(q => { const i = o.indexOf(q.id); q.read = i < 0 ? 0 : i + 1; }); return o; }
@@ -1372,7 +1441,7 @@ function prop() {
     <div id="wr">${warn}</div>
     <h3>Spieler</h3><div class="pl">${o.players.map(p => `<button data-p="${p.id}" class="${p.id === selP ? 'on' : ''}" style="color:${COL[p.id]}">${p.id}</button>`).join('')}</div>
     <label>Anweisung an ${q.id}<textarea id="pn" placeholder="${isQ ? 'z. B. Rollout nach rechts' : 'z. B. 1. Read, gegen Zone ins Loch setzen'}">${esc(q.note)}</textarea></label><div class="ok" id="pnOk"></div>
-    ${isQ && !o.snapTo && !(o.paths || []).length && !o.steps.some(z => z.k !== 'fake') ? '<p class="mut">Der QB geht seinen Weg hinter der Line of Scrimmage und bleibt dort Passer. Ohne Route bleibt er stehen und weicht dem Rusher aus.</p>' : `<div class="row"><label>Read-Reihenfolge<select id="rd">${opt(0, 'kein Ziel (Decoy)', q.read)}${[1, 2, 3, 4, 5].map(i => opt(i, i + '. Read', q.read)).join('')}</select></label><label>Verzögerung (s)<input type="number" id="dl" min="0" max="3" step=".1" value="${q.delay}"></label></div>
+    ${isQ && !o.snapTo && !(o.paths || []).length && !o.steps.some(z => z.k !== 'fake') ? '<p class="mut">Der QB geht seinen Weg hinter der Line of Scrimmage und bleibt dort Passer. Ohne Route bleibt er stehen und weicht dem Rusher aus.</p>' : `<div class="row"><label>Read: wann schaut er hin<select id="rd">${opt(0, 'kein Ziel (Decoy)', q.read)}${[1, 2, 3, 4, 5].map(i => opt(i, i + '. Read', q.read)).join('')}</select></label><label>Startet später um (s)<input type="number" id="dl" min="0" max="3" step=".1" value="${q.delay}"></label></div><div class="row"><label>Priorität: wie gern wirft er<select id="pr">${opt('', 'normal', q.prio || '')}${opt('first', 'Wunschziel', q.prio)}${opt('last', 'Checkdown', q.prio)}</select></label><label>Hot: zuerst, wenn<select id="ho">${opt('', 'nie', q.hot || '')}${opt('man', 'der QB Mann liest', q.hot)}${opt('zone', 'der QB Zone liest', q.hot)}</select></label></div>
     <label>Am Ende der Route<select id="en">${opt('go', 'weiterlaufen', q.option !== 'none' ? '' : q.end)}${opt('sit', 'stoppen und zum QB drehen', q.option !== 'none' ? '' : q.end)}${opt('sitzone', 'gegen Man weiter, gegen Zone setzen', q.option)}${opt('choice', 'Choice: weg vom Hebel des Verteidigers', q.option)}</select></label>
     ${isQ ? '' : `<label>Move am Break<select id="mv">${[['auto', 'automatisch (Abstand, DB-Status, Read)'], ['clean', 'Clean Cut, genau wie gezeichnet'], ['jab', 'Jab'], ['wiggle', 'Wiggle'], ['split', 'Split']].map(a => opt(a[0], a[1], q.move || 'auto')).join('')}</select></label>`}
     <label>Route einsetzen<select id="tr"><option value="">Routenbaum …</option>${Object.keys(TREE).map(n => opt(n, n, '')).join('')}</select></label>`}
@@ -1380,7 +1449,7 @@ function prop() {
     <div class="btns"><button id="rc">Route löschen</button>${q.motion ? '<button id="mc">Motion löschen</button>' : ''}${(q.alts || []).length ? `<button id="ac">${q.alts.length === 1 ? 'Option' : q.alts.length + ' Optionen'} löschen</button>` : ''}</div>${tool === 'alt' ? '<p class="mut">Option: vom Spieler oder von einem Routenpunkt aus ziehen. Der QB callt sie vor dem Snap, der Spieler läuft dann genau diesen Weg.</p>' : ''}${viewing() ? '' : `<p class="mut">${phone() || coarse ? 'Vom Spieler aus mit dem Finger zeichnen oder Punkte einzeln antippen. Punkte lassen sich ziehen, „Punkt löschen“ entfernt den gewählten.' : 'Vom Spieler aus mit gedrückter Maustaste zeichnen oder Punkte einzeln klicken. Punkte lassen sich ziehen, Doppelklick entfernt sie.'}</p>`}${pathHTML(o)}`; const cd = $('#cd'); if (cd) cd.ontoggle = () => callsOpen = cd.open; }
   else { const q = o.players.find(p => p.id === selD);
     el.innerHTML = `<label>Name<input type="text" id="nm" value="${esc(o.name)}"></label><label>Kontext für die Spieler<textarea id="nt" rows="3">${esc(o.notes)}</textarea></label><div id="wr">${warn}</div>
-    <h3>Abstimmung</h3><label>Mann bei Motion und kreuzenden Routen<select id="dm">${opt('auto', 'je nach Situation', o.man)}${opt('pass', 'übergeben', o.man)}${opt('run', 'mitlaufen', o.man)}</select></label><label>Reaktion auf zwei im Backfield<select id="dl0">${[['auto', 'gemischt'], ['cover', 'alle abdecken, keiner geht'], ['one', 'einer an der LOS, blitzt'], ['two', 'zwei an der LOS, blitzen'], ['no', 'keine Anpassung']].map(a => opt(a[0], a[1], o.los || 'auto')).join('')}</select></label><label>Blitzer bei zwei im Backfield<select id="bz">${opt('auto', 'gemischt', o.blitz)}${opt('qb', 'immer auf den QB', o.blitz)}${opt('ball', 'folgt dem Ballträger', o.blitz)}</select></label><label>Abstimmungsfehler<select id="de">${[[0, 'keine'], [0.5, 'selten'], [1, 'normal'], [2, 'häufig']].map(a => opt(a[0], a[1], o.err == null ? 1 : o.err)).join('')}</select></label><label style="display:flex;gap:6px"><input type="checkbox" id="dz" ${o.zshift !== false ? 'checked' : ''}> <span>Zonen verschieben bei Motion und Shift</span></label>
+    <h3>Abstimmung</h3><label>Mann bei Motion und kreuzenden Routen<select id="dm">${opt('auto', 'je nach Situation', o.man)}${opt('pass', 'übergeben', o.man)}${opt('run', 'mitlaufen', o.man)}</select></label><label>Reaktion auf zwei im Backfield<select id="dl0">${[['auto', 'gemischt'], ['cover', 'alle abdecken, keiner geht'], ['one', 'einer an der LOS, blitzt'], ['two', 'zwei an der LOS, blitzen'], ['no', 'keine Anpassung']].map(a => opt(a[0], a[1], o.los || 'auto')).join('')}</select></label><label>Blitzer bei zwei im Backfield<select id="bz">${opt('auto', 'nimmt, wer näher ist', o.blitz)}${opt('qb', 'immer auf den QB', o.blitz)}${opt('ball', 'folgt dem Ballträger', o.blitz)}</select></label><label>Abstimmungsfehler<select id="de">${[[0, 'keine'], [0.5, 'selten'], [1, 'normal'], [2, 'häufig']].map(a => opt(a[0], a[1], o.err == null ? 1 : o.err)).join('')}</select></label><label style="display:flex;gap:6px"><input type="checkbox" id="dz" ${o.zshift !== false ? 'checked' : ''}> <span>Zonen verschieben bei Motion und Shift</span></label>
     <h3>Verteidiger</h3><div class="pl">${o.players.map(p => `<button data-p="${esc(p.id)}" class="${p.id === selD ? 'on' : ''}">${esc(p.label)}</button>`).join('')}</div>
     <label>Kürzel<input type="text" id="lb" maxlength="3" value="${esc(q.label)}"></label><label>Anweisung an ${esc(q.label)}<textarea id="pn" placeholder="z. B. Man auf C, Hebel innen">${esc(q.note)}</textarea></label><div class="ok" id="pnOk"></div>
     <label>Aufgabe<select id="jb">${opt('man', 'Manndeckung', q.job)}${opt('zone', 'Zone', q.job)}${opt('rush', 'Rush', q.job)}</select></label>
@@ -1402,7 +1471,7 @@ function bindProp(o, off) {
   $$('[data-p]', el).forEach(b => b.onclick = () => { if (off) { selP = b.dataset.p; selW = -1; } else selD = b.dataset.p; prop(); drawEd(); });
   on('sa', 'onclick', ch(() => { const h = o.steps.filter(z => z.k !== 'fake').pop(); o.steps.push({ k: 'pitch', to: h && h.to === 'Y' ? 'Z' : 'Y', opt: false, t: 0.4 }); })); on('fn', 'onchange', ch(e => o.fin = e.value));
   const each = (a, ev, fn) => $$(`[data-${a}]`, el).forEach(e => e[ev] = () => ch(fn)(e)); on('st0', 'onchange', ch(e => o.snapTo = e.value || null)); on('tb', 'onclick', ch(() => { const n = twoBack(o); toast(`${n + 1} Calls angelegt. In der Simulation laufen sie reihum oder einzeln.`); })); on('pa', 'onclick', ch(() => { const c = { steps: clone(o.steps), fin: o.fin, snapTo: o.snapTo || null, first: null }; o.paths = (o.paths || []).concat({ name: pathText(c), ...c }); toast('Gemerkt. Oben kannst du jetzt einen anderen Ballweg einstellen.'); })); each('px', 'onclick', e => o.paths.splice(+e.dataset.px, 1));
-  each('pt', 'onclick', e => { const i = +e.dataset.pt, b = o.paths[i], c = { steps: o.steps, fin: o.fin, snapTo: o.snapTo || null, first: null }; o.steps = b.steps; o.fin = b.fin; o.snapTo = b.snapTo; if (b.first) o.players.forEach(k => k.read = k.id === b.first ? 1 : k.read > 0 ? k.read + 1 : 0); o.paths[i] = { name: pathText(c), ...c }; }); each('sk', 'onchange', e => { const z = o.steps[+e.dataset.sk]; z.k = e.value; if (z.k === 'fake') z.opt = false; }); each('st', 'onchange', e => o.steps[+e.dataset.st].to = e.value); each('sx', 'onclick', e => o.steps.splice(+e.dataset.sx, 1)); each('so', 'onchange', e => o.steps[+e.dataset.so].opt = e.checked); each('sd', 'onchange', e => o.steps[+e.dataset.sd].t = E.clamp(+e.value || 0, 0, 3)); on('rd', 'onchange', ch(e => q.read = +e.value)); on('mv', 'onchange', ch(e => q.move = e.value)); on('dl', 'onchange', ch(e => q.delay = E.clamp(+e.value || 0, 0, 3)));
+  each('pt', 'onclick', e => { const i = +e.dataset.pt, b = o.paths[i], c = { steps: o.steps, fin: o.fin, snapTo: o.snapTo || null, first: null }; o.steps = b.steps; o.fin = b.fin; o.snapTo = b.snapTo; if (b.first) o.players.forEach(k => k.read = k.id === b.first ? 1 : k.read > 0 ? k.read + 1 : 0); o.paths[i] = { name: pathText(c), ...c }; }); each('sk', 'onchange', e => { const z = o.steps[+e.dataset.sk]; z.k = e.value; if (z.k === 'fake') z.opt = false; }); each('st', 'onchange', e => o.steps[+e.dataset.st].to = e.value); each('sx', 'onclick', e => o.steps.splice(+e.dataset.sx, 1)); each('so', 'onchange', e => o.steps[+e.dataset.so].opt = e.checked); each('sd', 'onchange', e => o.steps[+e.dataset.sd].t = E.clamp(+e.value || 0, 0, 3)); on('rd', 'onchange', ch(e => q.read = +e.value)); on('mv', 'onchange', ch(e => q.move = e.value)); on('pr', 'onchange', ch(e => q.prio = e.value || null)); on('ho', 'onchange', ch(e => { q.hot = e.value || null; if (q.hot && !q.read) q.read = Math.min(5, 1 + Math.max(...o.players.map(z => z.read))); })); on('dl', 'onchange', ch(e => q.delay = E.clamp(+e.value || 0, 0, 3)));
   on('en', 'onchange', ch(e => { if (e.value === 'go' || e.value === 'sit') { q.end = e.value; q.option = 'none'; } else q.option = e.value; })); on('tr', 'onchange', ch(e => e.value && setTree(q, e.value))); on('rc', 'onclick', ch(() => { q.route = []; q.alts = []; })); on('ac', 'onclick', ch(() => { q.alts = []; })); on('mc', 'onclick', ch(() => { q.motion = null; q.via = []; q.mset = false; })); on('mk', 'onchange', ch(e => q.mset = e.value === 'set'));
   on('dm', 'onchange', ch(e => o.man = e.value)); on('dl0', 'onchange', ch(e => o.los = e.value)); on('dz', 'onchange', ch(e => o.zshift = e.checked)); on('de', 'onchange', ch(e => o.err = +e.value));
   on('lb', 'oninput', e => { first(); q.label = e.value || '?'; save(false); drawEd(); }); on('jb', 'onchange', ch(e => { q.job = e.value; if (q.job === 'zone' && !q.zone) q.zone = { x: q.x, y: Math.max(4, q.y), rx: 5, ry: 5 }; if (q.job === 'rush' && q.y < 7) q.y = 7; })); on('lv', 'onchange', ch(e => q.lev = e.value)); on('al', 'onchange', ch(e => q.align = e.checked)); on('bz', 'onchange', ch(e => o.blitz = e.value)); on('iv', 'onchange', ch(e => q.inv = e.value)); on('tmp', 'onchange', ch(e => q.temper = e.value)); on('tmA', 'onclick', ch(() => o.players.forEach(k => k.temper = q.temper || 'neu')));
@@ -1421,17 +1490,24 @@ function bindEd(k) {
   $('#del').onclick = async () => { if (L.length < 2) return toast('Mindestens ein Eintrag muss bleiben.'); const at = L.indexOf(o), S0 = st; L.splice(at, 1); sel[k] = L[Math.min(at, L.length - 1)].id; selW = -1; rs = null; save(); renderEditor(k); toast(`„${o.name}“ gelöscht.`, 'Rückgängig', () => { if (st !== S0) return toast('Inzwischen wurde ein anderes Playbook geladen.'); L.splice(Math.min(at, L.length), 0, o); sel[k] = o.id; save(); if (tab === k) renderEditor(k); else toast(`„${o.name}“ ist wieder da.`); }); };
   if ($('#imgAdd')) { $('#imgAdd').onclick = () => $('#imgF').click(); $('#imgF').onchange = e => loadImage(e.target.files[0]); }
   if ($('#cal')) { $('#cal').onclick = () => { calib = { step: 0 }; $('#cal').classList.add('on'); calText(); }; $('#iop').oninput = e => { o.image.op = +e.target.value; save(false); drawEd(); }; const h0 = o.image.h; $('#ih').oninput = e => { const y0 = o.image.y; const los = y0 / o.image.h; o.image.h = h0 * +e.target.value; o.image.y = los * o.image.h; save(false); drawEd(); }; $$('[data-zm]').forEach(b => b.onclick = () => { const f = +b.dataset.zm, im = o.image; im.x = 12.5 - (12.5 - im.x) * f; im.y *= f; im.w *= f; im.h *= f; save(false); drawEd(); }); $('#irm').onclick = () => { pushUndo(); o.image = null; tool = 'draw'; save(false); renderEditor(k); }; calText(); }
-  let drag = null; const hit = (a, p, r) => Math.hypot(a.x - p.x, a.y - p.y) * F.k < r * HIT, lim = p => ({ x: E.clamp(p.x, 0.3, W - 0.3), y: E.clamp(p.y, -9, 45) });
+  let drag = null, grab = null, tap = null, fin = null, start = { x: 0, y: 0 }; const hit = (a, p, r) => Math.hypot(a.x - p.x, a.y - p.y) * F.k < r * HIT, lim = p => ({ x: E.clamp(p.x, 0.3, W - 0.3), y: E.clamp(p.y, -9, 45) });
   if (rs) { cv.onclick = e => { const p = F.inv(e), m = o.players.filter(q => hit(q, p, 18)).sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0]; if (m && rs) readTap(o, m); }; return; }
   if (viewing()) { let a = null; // nur ansehen: tippen wählt den Spieler, wischen blättert
     cv.onpointerdown = e => { if (a) { a = null; return; } a = { x: e.clientX, y: e.clientY }; }; cv.onpointercancel = () => a = null;
     cv.onpointerup = e => { if (!a) return; const dx = e.clientX - a.x, dy = e.clientY - a.y; a = null; if (Math.abs(dx) > 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) return step(k, dx < 0 ? 1 : -1); if (Math.hypot(dx, dy) > 10) return; const p = F.inv(e), m = o.players.find(q => hit(q, p, 16)); if (m) { k === 'off' ? (selP = m.id, selW = -1) : selD = m.id; prop(); drawEd(); } }; return; }
   for (const t of ['touchstart', 'touchmove']) cv.addEventListener(t, e => e.cancelable && e.preventDefault(), { passive: false }); // ältere WebViews scrollen sonst beim Zeichnen
-  cv.onpointerdown = ev => { if (ev.button) return; const p = F.inv(ev); try { cv.setPointerCapture(ev.pointerId); } catch (e) {}
+  /* Doppeltipp in der Defense: reihum durch alles, was an der Stelle übereinanderliegt (Verteidiger und Zonenmittelpunkte) */
+  const under = p => o.players.filter(q => hit(q, p, 16)).map(q => ({ id: q.id, z: 0 })).concat(o.players.filter(q => q.job === 'zone' && hit(q.zone, p, 16)).map(q => ({ id: q.id, z: 1 }))), same = (a, b) => a && b && a.id === b.id && a.z === b.z;
+  const take = n => { const q = o.players.find(z => z.id === n.id); selD = n.id; drag = { t: 'pt', o: n.z ? q.zone : q, lazy: 1 }; prop(); drawEd(); };
+  const lens = () => { if (!fin || !drag || drag.t === 'img') return; const r = cv.getBoundingClientRect(), fx = fin.x - r.left, fy = fin.y - r.top, w = drag.t === 'pt' ? drag.o : null; loupe(F, w ? F.X(w.x) : fx, w ? F.Y(w.y) : fy, fx, fy); };
+  cv.onpointerdown = ev => { if (ev.button) return; const p = F.inv(ev); fin = null; start = { x: ev.clientX, y: ev.clientY }; if (tool !== 'image' && k === 'def') { const C = under(p), T = tap; tap = { t: ev.timeStamp, x: ev.clientX, y: ev.clientY };
+      if (T && tap.t - T.t < 400 && Math.hypot(T.x - tap.x, T.y - tap.y) < 28 && C.length > 1) { const c0 = C.findIndex(n => same(n, T.cur)); grab = tap.cur = C[(c0 + 1) % C.length]; try { cv.setPointerCapture(ev.pointerId); } catch (e) {} take(grab); toast(grab.z ? `Zone von ${o.players.find(q => q.id === grab.id).label} gewählt` : `${o.players.find(q => q.id === grab.id).label} gewählt`); return; }
+      const g0 = C.find(n => same(n, grab)); if (g0) { tap.cur = g0; try { cv.setPointerCapture(ev.pointerId); } catch (e) {} take(g0); return; } grab = null; tap.cur = C[0]; }
+    try { cv.setPointerCapture(ev.pointerId); } catch (e) {}
     if (tool === 'image' && o.image) { if (calib) { if (calib.step === 0) { calib = { step: 1, u: (p.x - o.image.x) / o.image.w, v: (o.image.y - p.y) / o.image.h }; calText(); } else { const im = o.image, v2 = (im.y - p.y) / im.h, dv = calib.v - v2; if (dv < 0.03) return toast('Der zweite Punkt muss deutlich oberhalb der Line of Scrimmage liegen.'); pushUndo(); const as = im.w / im.h; im.h = 10 / dv; im.w = im.h * as; im.y = -0.5 + calib.v * im.h; im.x = 12.5 - calib.u * im.w; calib = null; tool = 'draw'; save(false); renderEditor(k); toast('Skizze eingepasst. Jetzt Spieler und Routen nachzeichnen.'); } return; } pushUndo(); drag = { t: 'img', p, x: o.image.x, y: o.image.y }; return; }
     if (k === 'def') { const s = o.players.find(q => q.id === selD); if (s.job === 'zone') { const z = s.zone; for (const [t, h] of [['rx', { x: z.x + z.rx, y: z.y }], ['ry', { x: z.x, y: z.y + z.ry }]]) if (hit(h, p, 11)) { pushUndo(); drag = { t, z }; return; } }
-      const m = o.players.find(q => hit(q, p, 16)); if (m) { selD = m.id; pushUndo(); drag = { t: 'pt', o: m }; prop(); drawEd(); return; }
-      if (s.job === 'zone' && hit(s.zone, p, 12)) { pushUndo(); drag = { t: 'pt', o: s.zone }; return; } const z = o.players.find(q => q.job === 'zone' && hit(q.zone, p, 14)); if (z) { selD = z.id; prop(); drawEd(); } return; }
+      const m = o.players.find(q => hit(q, p, 16)); if (m) { take({ id: m.id, z: 0 }); return; }
+      if (s.job === 'zone' && hit(s.zone, p, 12)) { tap.cur = { id: s.id, z: 1 }; take(tap.cur); return; } const z = o.players.find(q => q.job === 'zone' && hit(q.zone, p, 14)); if (z) { grab = tap.cur = { id: z.id, z: 1 }; selD = z.id; prop(); drawEd(); } return; }
     const s = o.players.find(q => q.id === selP); const wi = s.route.findIndex(w => hit(w, p, 10)); const m = o.players.find(q => hit(q, p, 16));
     if (tool === 'alt') { let who = s, k = wi >= 0 ? wi + 1 : -1; if (k < 0 && m) { who = m; k = 0; } if (k < 0) return toast('Option bei einem Spieler oder Routenpunkt beginnen.'); if ((who.alts || []).length > 2) return toast('Mehr als drei Optionen pro Spieler gehen nicht.'); selP = who.id; prop(); drawEd(); const a = k ? who.route[k - 1] : who.motion || who; drag = { t: 'alt', o: who, k, pts: [{ x: a.x, y: a.y }] }; return; }
     for (const a of s.alts || []) { const w = a.route.find(z => hit(z, p, 10)); if (w && tool !== 'motion' && wi < 0) { pushUndo(); drag = { t: 'pt', o: w }; return; } }
@@ -1440,11 +1516,11 @@ function bindEd(k) {
     if (s.motion && hit(s.motion, p, 12)) { pushUndo(); drag = { t: 'pt', o: s.motion }; return; }
     if (tool === 'motion') { if (s.id === 'Q') return toast('Motion ist nur für Receiver vorgesehen.'); pushUndo(); s.motion = lim(p); s.motion.y = Math.min(-0.5, s.motion.y); s.via = []; save(); prop(); drawEd(); return; }
     if (tool === 'draw') { pushUndo(); const q = lim(p); s.route.push(q); selW = s.route.length - 1; drag = { t: 'pt', o: q, wp: 1 }; save(); prop(); drawEd(); } };
-  cv.onpointermove = ev => { if (!drag) return; const p = lim(F.inv(ev)), r = v => Math.round(v * 10) / 10;
+  cv.onpointermove = ev => { if (!drag) return; if (!drag.on) { if (drag.t === 'pt' && ev.pointerType !== 'mouse' && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 6) return; drag.on = 1; if (drag.lazy) pushUndo(); } fin = ev.pointerType === 'mouse' ? null : { x: ev.clientX, y: ev.clientY }; const p = lim(F.inv(ev)), r = v => Math.round(v * 10) / 10;
     if (drag.t === 'img') { const q = F.inv(ev); o.image.x = drag.x + q.x - drag.p.x; o.image.y = drag.y + q.y - drag.p.y; } else if (drag.t === 'pt') { drag.o.x = r(p.x); drag.o.y = r(p.y); if (k === 'off' && drag.all) drag.o.y = Math.min(-0.5, drag.o.y); }
     else if (drag.t === 'rx') drag.z.rx = Math.max(1.5, r(p.x - drag.z.x)); else if (drag.t === 'ry') drag.z.ry = Math.max(1.5, r(p.y - drag.z.y));
-    else { const l = drag.pts[drag.pts.length - 1]; if (Math.hypot(l.x - p.x, l.y - p.y) > 0.25) { drag.pts.push(p); o._ink = drag.pts; } } drawEd(); };
-  cv.onpointerup = cv.onpointercancel = () => { if (!drag) return; const d = drag; drag = null; delete o._ink;
+    else { const l = drag.pts[drag.pts.length - 1]; if (Math.hypot(l.x - p.x, l.y - p.y) > 0.25) { drag.pts.push(p); o._ink = drag.pts; } } drawEd(); lens(); };
+  cv.onpointerup = cv.onpointercancel = () => { if (!drag) return; const d = drag; drag = null; fin = null; delete o._ink; if (d.lazy && !d.on) return drawEd();
     if (d.t === 'alt') { if (d.pts.length > 3) { pushUndo(); d.o.alts = (d.o.alts || []).concat({ k: d.k, end: 'go', wait: 0, route: rdp(d.pts, 0.5).slice(1).map(w => ({ x: +w.x.toFixed(1), y: +w.y.toFixed(1) })) }); } }
     if ((d.t === 'ink' || d.t === 'mot') && d.pts.length > 3) { const e = d.pts[d.pts.length - 1]; pushUndo(); if (d.t === 'mot') { if (d.o.id === 'Q') toast('Motion ist nur für Receiver vorgesehen.'); else { const was = o.players.find(q => q !== d.o && q.motion && !q.mset); if (was) { was.mset = true; toast(`Nur einer darf beim Snap laufen: ${was.id} steht jetzt vor dem Snap still (Shift).`); } d.o.mset = false; d.o.via = rdp(d.pts, 1).slice(1, -1).map(w => ({ x: +w.x.toFixed(1), y: +Math.min(w.y, -0.5).toFixed(1) })); d.o.motion = { x: +e.x.toFixed(1), y: +Math.min(e.y, -0.5).toFixed(1) }; } } else d.o.alts = [], d.o.route = rdp(d.pts, 0.5).slice(1).map(w => ({ x: +w.x.toFixed(1), y: +w.y.toFixed(1) })); }
     save(d.t !== 'img'); prop(); drawEd(); };
@@ -1475,7 +1551,7 @@ function readPanel(pg, q, n, many) { const s = Math.min(1.6, 1000 / q.w), { c, g
 function readVec(pg, f) { const b = f.box, s = Math.min(1, 520 / f.rec.scale.sx / W), { c, g } = cnv(W * f.rec.scale.sx * s, b.h * s); g.imageSmoothingQuality = 'high'; g.drawImage(pg.c, b.x + f.rec.x0, b.y, W * f.rec.scale.sx, b.h, 0, 0, c.width, c.height); const z = f.rec.scale; return { rec: { ...f.rec, los: f.rec.los * s, scale: { sx: z.sx * s, sy: z.sy * s, how: z.how } }, c, name: /^\d+$/.test(f.name) ? 'Play ' + f.name : f.name || pg.nm, notes: lines(f.body).map(t => t.s).join('\n'), on: true }; }
 /* Erkanntes -> Play bzw. Defense. dy = Korrektur der Tiefe */
 function toPlay(it, dy) { const r = it.rec, A = Recog.assign(r.players), D = { Q: [12.5, -5], C: [12.5, -0.5], X: [3, -0.5], Y: [19, -0.5], Z: [22.5, -0.5] }, y = v => +(v < 0 ? E.clamp(v, -9, -0.5) : E.clamp(v * dy, 0, 45)).toFixed(1), yr = v => +(v <= 0 ? E.clamp(v, -9, 0) : E.clamp(v * dy, 0, 45)).toFixed(1);
-  const p = { id: uid('p'), name: it.name, tags: 'eingelesen, ' + ((r.notes || []).some(n => /Ballweg/.test(n)) ? 'Ballweg prüfen' : 'prüfen'), notes: it.notes, steps: (r.steps || []).map(q => ({ k: q.k, to: Object.keys(A).find(i => A[i] === q.to) || 'Y', opt: false, t: q.k === 'handoff' ? 0.2 : 0.4 })), fin: 'pass', snapTo: null, paths: [], image: null, players: ['Q', 'C', 'X', 'Y', 'Z'].map(i => { const q = A[i]; return { id: i, label: i, x: q ? q.x : D[i][0], y: q ? y(q.y) : D[i][1], route: q ? q.route.map(w => ({ x: w.x, y: yr(w.y) })) : [], read: 0, end: i === 'Q' && !(q && q.route.length) ? 'sit' : q ? q.end : 'go', option: 'none', delay: (q && q.wait) || 0, alts: q ? (q.alts || []).map(a => ({ ...a, route: a.route.map(w => ({ x: w.x, y: yr(w.y) })) })) : [], motion: q && i !== 'Q' ? q.motion : null, via: q ? q.via : [], mset: false, note: q && q.wait ? 'Stagger Release' : '' }; }) };
+  const p = { id: uid('p'), name: it.name, tags: 'eingelesen, ' + ((r.notes || []).some(n => /Ballweg/.test(n)) ? 'Ballweg prüfen' : 'prüfen'), notes: it.notes, steps: (r.steps || []).map(q => ({ k: q.k, to: Object.keys(A).find(i => A[i] === q.to) || 'Y', opt: false, t: q.k === 'handoff' ? 0.2 : 0.4 })), fin: (r.steps || []).length > 1 ? 'flow' : 'pass', snapTo: null, paths: [], image: null, players: ['Q', 'C', 'X', 'Y', 'Z'].map(i => { const q = A[i]; return { id: i, label: i, x: q ? q.x : D[i][0], y: q ? y(q.y) : D[i][1], route: q ? q.route.map(w => ({ x: w.x, y: yr(w.y) })) : [], read: 0, end: i === 'Q' && !(q && q.route.length) ? 'sit' : q ? q.end : 'go', option: 'none', delay: (q && q.wait) || 0, alts: q ? (q.alts || []).map(a => ({ ...a, route: a.route.map(w => ({ x: w.x, y: yr(w.y) })) })) : [], motion: q && i !== 'Q' ? q.motion : null, via: q ? q.via : [], mset: false, note: q && q.wait ? 'Stagger Release' : '' }; }) };
   const deep = q => Math.max(-9, ...q.route.map(w => w.y)); const rk = q => !q.route.length ? 90 : q.route[q.route.length - 1].y < -0.5 ? 60 : deep(q); p.players.filter(q => q.id !== 'Q').sort((a, b) => rk(a) - rk(b)).forEach((q, i) => q.read = i + 1); const N0 = i => p.players.find(q => q.id === i); if (N0('Q').route.some(w => w.y > 0)) { N0('Q').end = 'go'; if (p.steps.length || r.lane) { const qd = deep(N0('Q')), o = p.players.filter(q => q.id !== 'Q' && q.read > 0 && rk(q) <= qd).length + 1; p.players.forEach(q => { if (q.id !== 'Q' && q.read >= o) q.read++; }); N0('Q').read = o; } }
   if (r.lane) twoBack(p);
   parseReads(p, it.notes); parsePath(p, it.notes); return p; }
@@ -1666,12 +1742,13 @@ function renderHelp() { main.innerHTML = `<div class="pagec help"><h2>So arbeite
 <li><b>Skizze einfügen:</b> Füge ein Bild bei „Offense-Plays“ mit Strg+V, per Drag-and-drop oder über „Skizze einfügen“ ein.</li>
 <li><b>Einpassen:</b> Klicke erst auf den Center, dann auf einen Punkt 10 yd vor der Line of Scrimmage. Damit stimmt der Maßstab.</li>
 <li><b>Nachzeichnen:</b> Mit „Verschieben“ die Spieler auf ihre Positionen ziehen. Mit „Route“ vom Spieler aus die Linie nachfahren.</li>
+<li><b>Mit dem Finger:</b> Beim Ziehen zeigt eine Lupe versetzt neben dem Daumen, wo genau du bist. Liegen in der Defense Verteidiger und Zonen übereinander, wechselst du per Doppeltipp reihum durch alle. Was gewählt ist, ziehst du danach.</li>
 <li><b>Anweisungen:</b> Schreib jedem Spieler dazu, was du ihm sagen würdest. Erkannte Anweisungen stellt das Programm direkt ein und zeigt sie grün an. Alles andere bleibt als Notiz stehen und beeinflusst die Simulation nicht.</li>
 <li><b>Simulation:</b> ein Play gegen eine Defense ansehen, vor- und zurückspulen, verlangsamen.</li>
 <li><b>Analyse:</b> alle Plays gegen alle Defenses. Aus jeder Zelle kannst du den besten, einen typischen und den schlechtesten Versuch ansehen.</li>
 </ol>
 <h3>Anweisungen, die verstanden werden</h3>
-<ul><li>Offense: „1. Read“, „Decoy“, „gegen Zone hinsetzen“, „Choice“ oder „weg vom Hebel“, „0,5 s warten“, „durchlaufen“, „stehen bleiben“</li>
+<ul><li>Offense: „1. Read“, „Decoy“, „gegen Zone hinsetzen“, „Choice“ oder „weg vom Hebel“, „0,5 s warten“, „Man Hot“, „Zone Hot“, „Wunschziel“, „Checkdown“, „durchlaufen“, „stehen bleiben“</li>
 <li>Im Kontextfeld des Plays: „Reads: Y, X, C“</li><li>Defense: „Man auf C“, „Zone“, „Rush“, „Hebel innen“, „Hebel außen“, „Rush, 1 s warten“</li></ul>
 <h3>Rückwärtspässe und Run Options</h3>
 <ul><li><b>Ballweg:</b> Beim Offense-Play fügst du bis zu fünf Schritte hinzu: Rückwärtspass, Handoff oder Handoff-Fake, jeweils mit Mitspieler. Danach legst du fest, ob der letzte Ballträger wirft, läuft oder selbst entscheidet.</li>
@@ -1686,8 +1763,14 @@ function renderHelp() { main.innerHTML = `<div class="pagec help"><h2>So arbeite
 <li><b>Fehler Zone:</b> Ein Verteidiger übernimmt zu spät, läuft mit aus seiner Zone, verschiebt nicht mit oder bleibt starr in seiner leeren Zone, obwohl daneben ein Mann frei ist. Ohne Fehler übernimmt er den nächsten freien Mann.</li>
 <li><b>Häufigkeit:</b> Einstellbar von „keine“ bis „häufig“. Bessere Werte bei Coverage und Abstimmung im Kader senken sie. Fehler stehen rot im Protokoll, ihr Anteil in den Auswertungen.</li>
 <li><b>Routen lesen:</b> Bleibt ein Receiver nach seinem Break kurz, achtet der tiefe Verteidiger nicht mehr auf ihn und hilft woanders. Dreht der Receiver doch noch tief auf (Double Move), kostet das Umdenken Zeit. Flache Zonenspieler geben früh ab, wenn einer hinausläuft und ein anderer hereinkommt, und warten auf den Neuen. In diesem Moment ist die Schnittstelle zwischen den Zonen als Fenster offen.</li>
-<li><b>Contain:</b> Wer einen Gegenspieler vor sich hat, der laufen darf, geht zügig heran, bremst dann ab und bleibt auf abrupte Richtungswechsel vorbereitet. Das macht Läufe schwerer, der Druck kommt aber später als bei einem harten Rush. Darf der Passer nicht laufen, wird hart gerusht. Ein flacher Zonenspieler auf der Laufseite hält zusätzlich außen.</li>
-<li><b>Zwei im Backfield:</b> Pro Defense wählst du, ob der Blitzer immer auf den QB geht (mit oder ohne Ball) oder dem Ballträger folgt. Pro Verteidiger wählst du, ob er nach dem Ballwechsel kontrolliert ins Backfield geht oder vorn bleibt. „Gemischt“ und „je nach Situation“ wechseln von Spielzug zu Spielzug. Wer einen Gegenspieler ohne Ball hat, bleibt vor ihm und spiegelt ihn.</li>
+<li><b>Contain:</b> Wer einen Gegenspieler vor sich hat, der laufen darf, geht zügig heran, bremst dann ab und bleibt auf abrupte Richtungswechsel vorbereitet. Das macht Läufe schwerer, der Druck kommt aber später als bei einem harten Rush. Darf der Passer nicht laufen, wird hart gerusht. Ein flacher Zonenspieler auf der Laufseite hält zusätzlich außen, greift aber nicht mit an.</li>
+<li><b>Reihenfolge, Priorität und Hot:</b> Die Reihenfolge sagt, wann der QB zu wem schaut, etwa 0,5 s pro Read. Die Priorität sagt, wie gern er ihn anwirft: Ein Wunschziel bekommt den Ball auch, wenn ein anderer etwas freier ist, ein Checkdown erst spät. „Hot“ zieht den Receiver an die erste Stelle, wenn der QB Mann oder Zone liest. Das ändert nur die Reihenfolge, der QB muss ihn nicht anwerfen.</li>
+<li><b>Coverage-Read:</b> Gibt es im Play einen Hot, liest der QB die Defense. Vor dem Snap rät er nach Aufstellung und Motion, eine Motion hilft ihm dabei. Nach 0,8 s prüft er einmal nach. Beides kann falsch sein, mit besserer Entscheidung im Kader seltener. Ohne Hot bewertet er nur, wie offen jeder Receiver ist.</li>
+<li><b>Hesitation bei Fakes:</b> Nach einem Fake wartet ein Verteidiger in der Nähe kurz ab und sucht den Ball, auch wenn die Defense fehlerfrei spielt. Aggressive legen sich früher fest, disziplinierte warten länger. Mit Fehlern beißt er zusätzlich manchmal ganz an.</li>
+<li><b>Angetäuschter Pitch:</b> Steht der Spieler bei einem Fake weiter weg vom Ballträger, wird der Pitch auf ihn nur angetäuscht. Sein Verteidiger zögert oder beißt. Laut Regelwerk ist das kein Fake Hand Off, die Defense darf deswegen also nicht blitzen.</li>
+<li><b>Freier Ablauf:</b> Wähle im Ballweg unter „Ablauf“ den Eintrag „freier Ablauf“. Dann ist jeder Schritt eine Möglichkeit und kein Muss. Am Mesh gibt der Ballträger oder er fakt. Danach läuft, wirft oder pitcht, wer den Ball hat, und einzelne Schritte werden übersprungen. Pitchen kann er nur zu Spielern, die im Ballweg stehen und hinter ihm sind.</li>
+<li><b>Übergabe im Backfield:</b> Nach jedem Ballwechsel nimmt genau ein Verteidiger den Ballträger, ein zweiter ist für den zuständig, der den Ball abgegeben hat. Er bleibt mit Abstand davor und geht mit, sobald der auf seine Route startet. Alle anderen behalten ihre Aufgabe.</li>
+<li><b>Zwei im Backfield:</b> Pro Defense wählst du, ob der Blitzer immer auf den QB geht (mit oder ohne Ball) oder dem Ballträger folgt. Pro Verteidiger wählst du, ob er nach dem Ballwechsel kontrolliert ins Backfield geht oder vorn bleibt. Mit „nimmt, wer näher ist“ geht er auf den, der ihm näher ist. Wer einen Gegenspieler ohne Ball hat, bleibt vor ihm und spiegelt ihn.</li>
 <li><b>Reaktion auf Breaks:</b> Pro Verteidiger einstellbar, Standard ist neutral. Aggressiv springt früh auf Breaks und Läufer, ist aber anfällig für Double Moves und Fakes. Diszipliniert bleibt tief und in seiner Aufgabe, kommt dafür etwas später zum Ball. Zufällig würfelt vor jedem Spielzug neu.</li>
 <li><b>So nutzt ihr das:</b> Spielt er aggressiv, callt den Double Move, beim Wurf auf den direkten Break ist er eher da. Spielt er diszipliniert, werft auf den Breakpunkt, den Double Move hat er eher.</li>
 <li><b>Moves der Receiver:</b> In Simulation und Analyse an- und abschaltbar. Automatisch wählt der Receiver nach Abstand, Leverage und Status des DB sowie seiner Read-Rolle: über 3,5 yd oder gegen einen disziplinierten DB Clean Cut, sonst Jab, Wiggle oder Split. Pro Spieler lässt sich der Move auch festlegen. Er kostet Zeit und bringt nur etwas, wenn der DB darauf reagiert, bei einem aggressiven also am ehesten. Das gilt auch gegen eine fehlerfreie Defense.</li>
