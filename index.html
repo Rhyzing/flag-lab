@@ -149,6 +149,10 @@ const DEF = {
   rushPace: [0.73, 'Tempo des Blitzers auf dem Weg, Anteil seines Höchsttempos'], rushDelay: [0.25, 'Startverzögerung des Blitzers, s'], rushSlow: [0.8, 'Tempo beim kontrollierten Anlaufen, Anteil'], rubSlow: [0.25, 'Zeitverlust im Verkehr, s'],
   wayTurn: [1.4, 'QB so weit vom Snap-Punkt weg: Blitzer biegt ab und verliert das Wegerecht, yd'], laneW: [1, 'halbe Breite der Bahn des Blitzers, yd'], yieldP: [0.93, 'Receiver erkennt die Bahn des Blitzers rechtzeitig'], rubCall: [0.04, 'Rub im normalen Routenlauf wird als Abschirmen gepfiffen'], rubPick: [0.35, 'Rub, bei dem er auf den Verteidiger zusteuert oder vor ihm abbremst, wird gepfiffen'], rubAim: [0.9, 'ab hier gilt der Lauf als auf den Verteidiger gerichtet, Kosinus'], rubSlowV: [2.5, 'darunter gilt er als abgebremst, yd/s'],
   zLookD: [0.8, 'Vorausschau tiefer Zonen, s'], zLookU: [0.45, 'Vorausschau flacher Zonen, s'], zCush: [2.4, 'Polster tiefer Zonen, yd'], zCushV: [0.55, 'Polster je yd/s'],
+  readN: [0.7, 'Lesephase der Flachen: so lange geht keiner nach vorn, s'], readAgg: [0.5, 'dasselbe, aggressiv, s'], readDis: [0.85, 'dasselbe, diszipliniert, s'], passOn: [5, 'Flacher gibt den Tiefgehenden ab, wenn dahinter ein Tiefer steht und ein Zweiter kurz bleibt, yd'], fwHold: [0.12, 'so lange muss der Grund bestehen, bevor ein Flacher vorgeht, s'],
+  pedal: [0.62, 'Pedal und seitliches Schieben, Anteil vom Höchsttempo'], hipT: [0.18, 'Hüfte öffnen, s'], hipGap: [4.5, 'Abstand, unter dem ein Tiefer gegen Tempo aufmacht, yd'], hipTau: [1.1, 'oder wenn der Abstand in dieser Zeit weg wäre, s'],
+  sitY: [8, 'erst ab dieser Tiefe rückt ein Tiefer auf einen stehenden Receiver auf, yd'], sitN: [4.5, 'Abstand beim Aufrücken, yd'], sitDis: [6, 'dasselbe, diszipliniert, yd'], sitAgg: [2.5, 'dasselbe, aggressiv, yd'],
+  sitVN: [2.4, 'Tempo beim Aufrücken, yd/s'], sitVDis: [1.4, 'dasselbe, diszipliniert, yd/s'], sitVAgg: [6, 'dasselbe, aggressiv, yd/s'], lureP: [0.5, 'Aggressiver Tiefer lauert mit Abstand, statt schnell hinzugehen'], lureT: [0.45, 'so viel schneller bricht er dann beim Wurf, Anteil der Reaktionszeit'],
   vertY: [4, 'ab dieser Tiefe gilt ein gerader Lauf als tiefer Weg, yd'], soloY: [8, 'bei nur einem Tiefen halten die Flachen zu Beginn diese Tiefe, yd'], vertY1: [0.3, 'dasselbe bei nur einem Tiefen: die Flachen öffnen sich früh, yd'], deepR: [7.5, 'so weit zur Seite deckt ein Tiefer einen tiefen Weg ab, yd'], carryR: [6.5, 'Flacher trägt einen tiefen Weg aus diesem Umkreis mit, yd'], carryTop: [2, 'so weit bleibt der Mitträger tiefer als der Receiver, yd'], sinkY: [10.5, 'Flacher sinkt unter #2 höchstens so tief, yd'], bunchC: [1, 'Tausch im Bunch nur, wenn die Wege dadurch höchstens so viel länger werden, yd'], bunchR: [3.6, 'Receiver so eng beisammen gelten als Bunch oder Stack, yd'],
   ctlAgg: [0.36, 'Contain: Aufrücken aggressiv'], ctlNeu: [0.28, 'Contain: neutral'], ctlDis: [0.22, 'Contain: diszipliniert'], prsNeu: [0.24, 'Contain am Ballträger: neutral'], prsDis: [0.18, 'Contain am Ballträger: diszipliniert'],
   shell: [0.9, 'Vorlagen: Start aus 4-Across'], offMin: [5, 'Off-Man, kleinster Abstand, yd'], offMax: [7, 'Off-Man, größter Abstand, yd'], fakeB: [0.18, 'Vorlagen: ein Verteidiger täuscht einen zweiten Blitz an'], fakeBT: [0.55, 'Dauer des angetäuschten Blitzes, s'], ddLong: [1.5, 'langes Down: so viel tiefer, yd'], ddShort: [1.5, 'kurzes Down: so viel enger, yd'],
@@ -390,6 +394,7 @@ function simulate(play, defense, sit, team, seed, record) {
   const def = defense.players.map(s => {
     const p = mkP(s, team_.def[s.id], 'd', +defense.level || 0);
     p.job = s.job; p.target = s.target; p.fix = s.job === 'man' && !!s.target && s.target !== 'auto'; p.cd = 0; p.bite = 0; p.react = K.reactBase - K.reactCov * p.r.coverage;
+    p.fw = 0; p.sitT = 0; p.open = 0;
     p.lev = s.lev === 'out' ? 1 : -1; p.delay = +s.delay || 0; p.align = s.align !== false; p.hand = s.hand !== false; p.temper = ['agg', 'dis', 'rnd'].includes(s.temper) ? s.temper : 'neu'; p.inv = s.inv;
     if (s.job === 'zone') { const z = s.zone; const cap = S.back - 2.5;
       p.zone = { x: z.x, y: Math.min(z.y, cap), rx: z.rx, ry: z.ry }; p.deep = z.y >= 10; }
@@ -671,7 +676,7 @@ function simulate(play, defense, sit, team, seed, record) {
     if (qSlip(K.qeSlip * (1 + 0.05 * Math.max(0, c.d - 8)) * (pressure ? 1.5 : 1), q.r.accuracy, 'slip')) { const ux = (c.x - q.x) / (c.d || 1), uy = (c.y - q.y) / (c.d || 1), side = Math.abs(e.r.vx) > 3 && c.d < 14 && R() < 0.5, l = Math.min(3.2, K.qeSlipD * (0.7 + 0.6 * R()) + 0.03 * c.d);
       if (side) { th.lx -= Math.sign(e.r.vx) * l; qBust('behind', `${who()} wirft ${e.r.label} in den Rücken`); } else { const s = R() < 0.5 ? -1 : 1; th.lx += ux * l * s; th.ly += uy * l * s; qBust(s < 0 ? 'short' : 'long', `${who()} ${s < 0 ? 'unterwirft' : 'überwirft'} ${e.r.label}`); } }
     th.arc = c.T * c.T * 5.35; phase = 'air'; holder = null;
-    for (const d of def) d.breakT = d.react * (0.85 + 0.5 * R()) + (d.job === 'man' ? 0 : -0.08) + conf(d, e.r) - (d.job === 'zone' && d.sees && d.inc === e.r ? d.react * 0.4 : 0) + d.react * d.jmp; // Manndecker schauen auf den Mann, nicht auf den Ball
+    for (const d of def) d.breakT = d.react * (0.85 + 0.5 * R()) + (d.job === 'man' ? 0 : -0.08) + conf(d, e.r) - (d.job === 'zone' && d.sees && d.inc === e.r ? d.react * 0.4 : 0) + d.react * d.jmp - (d.lure && d.sitT > 0 ? d.react * K.lureT : 0); // Manndecker schauen auf den Mann, nicht auf den Ball
     /* Zwei in der Zone: Er zeigt sich beim einen, liest den QB und bricht beim Wurf auf den anderen */
     const baits = []; for (const d of def) { d.drop = false; if (d.job !== 'zone' || d.force || d.stiff || !d.two || d.two.on === e.r || !d.two.all.includes(e.r)) continue; const k = K.dropP + 0.004 * ((d.r.coverage || 75) - 75) + (d.tp === 'dis' ? 0.1 : d.tp === 'agg' ? -0.1 : 0); if (R() < k) { d.drop = true; d.breakT = Math.min(d.breakT, d.react * K.dropT); baits.push([d, d.two.on]); } }
     say(t, `Wurf auf ${e.r.label} (${Math.round(c.y)} yd tief) – ${th.m > 2.2 ? 'offen' : th.m > 0.8 ? 'enges Fenster' : 'gedeckt'}${pressure ? ', unter Druck' : ''}${c.cutAt > 0.05 ? ', vor dem Break' : ''}`); th.ant = c.cutAt > 0.05; for (const [d, on] of baits) say(t, `${d.label} löst sich von ${on.label} und bricht auf den Ball`);
@@ -803,6 +808,7 @@ function simulate(play, defense, sit, team, seed, record) {
      Wer nach außen geht, gehört dem Äußeren, wer nach innen geht, dem Inneren. */
   const banjos = []; function banjoSet() { const m = def.filter(d => d.job === 'man' && d.man && d.man !== passer && !d.fix); for (let i = 0; i < m.length; i++) for (let j = i + 1; j < m.length; j++) if (dist(m[i].man, m[j].man) < K.bunchR) { const [a, b] = m[i].x < m[j].x ? [m[i], m[j]] : [m[j], m[i]]; banjos.push({ a, b, done: false }); } if (banjos.length) say(0, `Banjo gegen ${banjos.map(q => q.a.man.label + '/' + q.b.man.label).join(', ')}`); }
   function banjoStep() { if (t > 1.8) return; for (const q of banjos) { const { a, b } = q; if (q.done || t < 0.45 || a.job !== 'man' || b.job !== 'man' || !a.man || !b.man) continue; const p = seen(a.man, 2), r = seen(b.man, 2); if (p.x + p.vx * 0.35 - r.x - r.vx * 0.35 < 0.3 || p.vx - r.vx < 1.5) continue; if (dist(a, b.man) + dist(b, a.man) > dist(a, a.man) + dist(b, b.man) + K.bunchC) continue; q.done = true; const k = a.man; a.man = b.man; b.man = k; crossed[a.man.id + b.man.id] = crossed[b.man.id + a.man.id] = 0; say(t, `${a.label} und ${b.label} tauschen wie abgesprochen: ${a.label} nimmt ${a.man.label}, ${b.label} nimmt ${b.man.label}`); } }
+  const topped = x => def.some(q => q.job === 'zone' && q.deep && Math.abs(q.zone.x - x) < q.zone.rx * 1.2);
   function zoneStep(d) {
     if (d.carry && t < d.carryT) { const h = seen(d.carry, LAG(d) + 1); toPoint(d, clamp(h.x + h.vx * 0.4, 0.5, W - 0.5), Math.min(S.back - 0.8, h.y + h.vy * 0.4 + 0.8), d.vmax, d.acc, DT, true); return; }
     const z = d.zone, lag = LAG(d), flow = handed ? clamp((seen(passer, lag + 2).x - W / 2) * 0.3, -3, 3) * (d.deep ? 0.5 : 1) : 0, // Defense verschiebt mit dem Ball
@@ -819,42 +825,61 @@ function simulate(play, defense, sit, team, seed, record) {
     /* Läuft einer tief durch seine Zone und bedroht sonst niemand den Raum, läuft er unter ihm mit. Kommt ein Zweiter, muss er ihn abgeben. */
     if (!d.deep && !d.stiff && t > 0.6 && phase === 'live') { let m = null, k = 5.5, more = false; for (const r of rcv) { if (r === passer || d.ign[r.id] > t) continue; const h = seen(r, lag); if (idle(h)) continue;
         const q = hyp(h.x - d.x, h.y - d.y); if ((h.vy > 3 || d.run === r && h.y > 6) && h.y > 1.5 && (d.run === r || Math.abs(h.x - z.x) < z.rx * 1.1) && q < k) { if (m) more = true; m = r; k = q; } else if (eAt(h, 0) < 1.15 || eAt(h, 0.6) < 1.05) more = true; }
-      if (m && !more) { const h = seen(m, lag); if (d.run !== m) { d.run = m; say(t, `${d.label} läuft mit ${m.label} mit, sonst bedroht niemand seine Zone`); } toPoint(d, clamp(h.x + h.vx * (d.react + 0.15), 0.5, W - 0.5), Math.min(S.back - 0.8, h.y + h.vy * (d.react + 0.1) - 0.3), vm, d.acc, DT, false); return; }
+      if (m && !more) { const h = seen(m, lag); if (d.run !== m) { d.run = m; say(t, `${d.label} läuft mit ${m.label} mit, sonst bedroht niemand seine Zone`); } let ry = h.y + h.vy * (d.react + 0.1) - 0.3; if (h.vy > 1.5) ry = Math.max(ry, d.y); /* lässt ihn kommen, statt ihm entgegenzulaufen */ if (topped(h.x)) ry = Math.min(ry, Math.max(d.y, z.y + z.ry * 1.25)); /* tiefer übernimmt der Tiefe */
+        toPoint(d, clamp(h.x + h.vx * (d.react + 0.15), 0.5, W - 0.5), Math.min(S.back - 0.8, ry), vm, d.acc, DT, true); return; }
       d.run = null; }
     if (d.sink && phase === 'live') { const h = seen(d.sink, lag); toPoint(d, clamp(z.x * 0.45 + h.x * 0.55, 0.5, W - 0.5), clamp(h.y - 1.5, z.y, K.sinkY), vm, d.acc, DT, true); return; }
     let threat = 0, stay = 0, jump = null, jr = null, br = null; const inz = []; d.two = null;
     for (const r of off) { if (r === passer || (r === Q && !handed) || d.ign[r.id] > t) continue; const h = seen(r, lag);
       if (d.sees && d.deep && t > 0.6) { // Break gelesen: wer kurz bleibt, ist nicht mehr seiner. Dreht er doch noch tief auf, kostet das Umdenken Zeit (Double Move)
         let c = d.brk[r.id] || 0; if (h.y < 9 && h.vy < 1.2) c = Math.min(d.tp === 'agg' ? 0.65 : d.tp === 'dis' ? 0.25 : 0.4, c + DT); else if (h.vy > 2.2) { if (d.jr === r && h.vy > 3 && !d.said.dm) { d.said.dm = 1; d.slow = Math.max(d.slow || 0, 0.6); say(t, `${d.label} fällt auf den Double Move von ${r.label} herein`); } c = Math.max(0, c - DT); } d.brk[r.id] = c; const near = Math.abs(h.x - z.x) < z.rx * 1.2;
-        if (c >= 0.15) { if (d.tp === 'agg' && near && h.y > 3 && (!jump || h.y > jump.y)) { jump = h; jr = r; } if (near && !d.said.s && h.y > 1) { d.said.s = 1; say(t, `${d.label} liest: ${r.label} bleibt kurz`); } continue; } if (near && h.y > -0.8) threat++; }
+        if (c >= 0.15) { if (d.tp === 'agg' && !d.lure && near && h.y > 5 && (!jump || h.y > jump.y)) { jump = h; jr = r; } if (near && !d.said.s && h.y > 1) { d.said.s = 1; say(t, `${d.label} liest: ${r.label} bleibt kurz`); } continue; } if (near && h.y > -0.8) threat++; }
       if (inc && r !== inc && goes(h) && eAt(h, 0) < 1.3) { if (!d.said.x) { d.said.x = 1; say(t, `${d.label} gibt ${r.label} ab und wartet auf ${inc.label}`); } continue; }
       if (idle(h)) { stay++; if (d.deep && Math.abs(h.x - z.x) < z.rx * 1.2 && threat) threat--; continue; }
       const la = d.deep ? K.zLookD : r === inc ? 0.65 : K.zLookU, fx = h.x + h.vx * la, fy = h.y + h.vy * 0.45;
       if (d.deep && h.vy > 2 && Math.abs(h.x - d.x) < 13 && fy > far) far = fy;
       if (d.deep) { if (Math.abs(fx - z.x) > z.rx * 1.2 + 0.5 || fy < z.y - z.ry - 1) continue; const s = -fy + Math.abs(fx - z.x) * 0.25; sx += fx; cnt++; inz.push(r); if (s < bs) { bs = s; br = r; best = { x: fx, y: fy, vx: h.vx, vy: h.vy }; } }
-      else { const e = hyp((fx - z.x) / (z.rx * (1.15 + 0.2 * late)), (fy - z.y) / (z.ry * (1.25 + 0.2 * late))); if (e > 1) continue; cnt++; const s = hyp(fx - d.x, fy - d.y) + e * 3; inz.push(r); if (s < bs) { bs = s; br = r; best = { x: fx, y: fy, vx: h.vx, vy: h.vy }; } } }
-    if (!best && t > 0.9 && phase === 'live') { /* leere Zone: nächsten freien Mann übernehmen. Wer zu hart in seiner Zone bleibt, lässt ihn laufen */
-      let fr = null, k = 1.95; for (const r of rcv) { if (r === passer || d.ign[r.id] > t) continue; const h = seen(r, lag); if (idle(h)) continue; const e = hyp((h.x - z.x) / z.rx, (h.y - z.y) / z.ry); if (e > k || d.deep && h.y < z.y - z.ry - 4) continue; if (def.some(o => o !== d && o.job !== 'rush' && dist(o, h) < 3)) continue; k = e; fr = r; }
+      else { const e = hyp((fx - z.x) / (z.rx * (1.15 + 0.2 * late)), (fy - z.y) / (z.ry * (1.25 + 0.2 * late))); if (e > 1) continue; cnt++; const s = hyp(fx - d.x, fy - d.y) + e * 3 + (h.vy > 2 && fy > z.y + 1 && topped(h.x) ? K.passOn : 0); inz.push(r); /* dahinter steht ein Tiefer: abgeben, der Kurze geht vor */ if (s < bs) { bs = s; br = r; best = { x: fx, y: fy, vx: h.vx, vy: h.vy }; } } }
+    if (!best && !d.deep && t > 0.9 && phase === 'live') { /* leere Zone: nächsten freien Mann übernehmen. Wer zu hart in seiner Zone bleibt, lässt ihn laufen */
+      let fr = null, k = 1.95; for (const r of rcv) { if (r === passer || d.ign[r.id] > t) continue; const h = seen(r, lag); if (idle(h)) continue; const e = hyp((h.x - z.x) / z.rx, (h.y - z.y) / z.ry); if (e > k) continue; if (def.some(o => o !== d && o.job !== 'rush' && dist(o, h) < 3)) continue; k = e; fr = r; }
       if (fr) { if (d.stiff) { if (!d.stT) { d.stT = 1; bust('zone', `${d.label} bleibt starr in seiner leeren Zone, ${fr.label} ist daneben frei`); } }
         else { const h = seen(fr, lag); if (d.took !== fr) { d.took = fr; say(t, `${d.label} hat niemanden in der Zone und übernimmt ${fr.label}`); } const u = 0.85; toPoint(d, clamp(tx + (h.x + h.vx * 0.4 - tx) * u, 0.5, W - 0.5), Math.min(S.back - 0.8, ty + (h.y + h.vy * 0.4 + 0.5 - ty) * u), vm, d.acc, DT, true); return; } } }
     if (inz.length > 1) d.two = { on: br, all: inz };
     if (best) {
       if (d.deep && d.tp === 'dis') best.y += 0.8;
-      if (d.deep) { tx = cnt > 1 ? best.x * 0.65 + sx / cnt * 0.35 : best.x * 0.85 + z.x * 0.15; ty = Math.min(S.back - 0.8, Math.max(best.y + K.zCush + Math.max(0, best.vy) * K.zCushV, z.y - z.ry * 0.6));
-        if (best.vy < 1 && best.y < z.y) ty = Math.max(best.y + 2.2, z.y - z.ry); }
+      if (d.deep) { tx = cnt > 1 ? best.x * 0.65 + sx / cnt * 0.35 : best.x * 0.85 + z.x * 0.15; ty = best.vy > 1.5 ? Math.max(z.y, best.y + K.zCush + best.vy * K.zCushV) : Math.max(z.y, best.y + K.zCush); }
       else { const k = Math.min(1, (cnt > 1 ? 0.8 : 0.96) + 0.14 * late); tx = tx * (1 - k) + (best.x + best.vx * 0.12) * k; ty = ty * (1 - k) + (best.y + (best.vy > 3 ? 0.8 : -0.1)) * k;
-        if (best.vy > 2 && best.y < z.y + 1) ty = Math.max(ty, Math.min(z.y, best.y + 2.2)); // Tiefe halten, bis er bricht, statt ihm entgegenzulaufen
+        if (best.vy > 1.5 && best.y < z.y + 1) ty = Math.max(ty, z.y); // Tiefe halten, bis er bricht, statt ihm entgegenzulaufen
         const ex = (tx - z.x) / z.rx, ey = (ty - z.y) / z.ry, e = hyp(ex, ey); const lim = 1.25 + 0.2 * late; if (e > lim) { tx = z.x + ex / e * z.rx * lim; ty = z.y + ey / e * z.ry * lim; } }
     }
     if (solo) ty = Math.max(ty, K.soloY);
     if (!d.deep && !best && stay && phase === 'live') { const o = help(d, null, 16); if (o) { if (!d.said.h) { d.said.h = 1; say(t, `${d.label} hat nur Stehende vor sich und sinkt zur Hilfe ab`); } tx = z.x + clamp(o.x + o.vx * 0.5 - z.x, -7, 7) * 0.8; ty = clamp(o.y - 1.5, z.y, z.y + 7); } }
-    if (d.deep && (d.sees || stay) && !best && !threat && t > 1) { /* niemand bedroht seine Tiefe: zum nächsten tiefen Weg helfen, sonst etwas nachrücken */
+    if (d.deep && (d.sees || stay) && !best && !threat && t > 1) { /* niemand bedroht seine Tiefe: seitlich zum nächsten tiefen Weg helfen, der Tiefste bleiben */
       let o = null, k = stay ? 18 : 12; for (const r of rcv) { if (r === passer || (d.brk[r.id] || 0) >= 0.15 || idle(seen(r, lag))) continue; const h = seen(r, lag), q = Math.abs(h.x - d.x); if (h.y > 4 && q < k) { k = q; o = h; } }
       const rg = stay ? 9 : 4;
-      if (o) { tx += clamp(o.x + o.vx * 0.5 - tx, -rg, rg) * 0.75; ty = Math.max(o.y + 3, z.y - z.ry * 0.6); } else ty = Math.max(9, z.y - 2.5); }
+      if (o) { tx += clamp(o.x + o.vx * 0.5 - tx, -rg, rg) * 0.75; ty = Math.max(o.y + 3, z.y); } }
     if (jump) { d.jr = jr; tx = jump.x; ty = Math.max(jump.y + 2, 5); if (!d.said.j) { d.said.j = 1; say(t, `${d.label} springt auf den Break von ${jr.label}`); } }
-    if (d.deep) ty = Math.min(S.back - 0.8, Math.max(ty, Math.min(far + 1.5, ty + 7)));
+    if (d.deep) { ty = Math.min(S.back - 0.8, Math.max(ty, Math.min(far + 1.5, ty + 7))); if (phase === 'live' && !handed && !faked) return deepStep(d, tx, ty, vm, !!jump, lag); }
+    else if (phase === 'live' && !handed && !faked && !d.stiff && ty < d.y - 0.2) { /* Nach vorn nur mit Grund: erst lesen, dann auf einen echten Break in seiner Zone */
+      const go = t > (d.tp === 'agg' ? K.readAgg : d.tp === 'dis' ? K.readDis : K.readN) && best && best.vy < 1.5 && (best.y > 2 || Math.abs(best.vx) > 2.5); d.fw = go ? d.fw + DT : 0; if (d.fw < K.fwHold) ty = d.y > z.y + 2.5 && !best ? d.y - 0.4 : d.y; }
     toPoint(d, clamp(tx, 0.5, W - 0.5), ty, vm, d.acc, DT, true);
+  }
+  /* Gangarten der Tiefen: auf der Tiefe stehen oder seitlich schieben, im Pedal Tiefe gewinnen, gegen Tempo die Hüfte öffnen und laufen.
+     Nach vorn geht es vor dem Wurf nur vorsichtig auf einen, der sichtbar stoppt, wenn sonst niemand tief geht. */
+  function deepStep(d, tx, ty, vm, jump, lag) {
+    const z = d.zone, cap = d.vmax * K.pedal; let fast = false, sit = null, deepT = false; if (d.lure == null) d.lure = d.tp === 'agg' && R() < K.lureP;
+    for (const r of rcv) { if (r === passer || d.ign[r.id] > t) continue; const h = seen(r, lag), dx = Math.abs(h.x + h.vx * 0.5 - d.x), gap = d.y - h.y, near = Math.abs(h.x - z.x) < z.rx * 1.2 + 0.5;
+      if (h.vy > 2 && dx < 11 && h.y > 2) { const cl = h.vy - Math.max(0, d.vy); if (gap < 14) deepT = true; if (gap < K.hipGap || cl > 0 && (gap - 2) / cl < K.hipTau) fast = true; }
+      else if (near && h.y >= Math.min(K.sitY, z.y - 6) && h.vy < 1.2 && h.y < d.y && (!sit || h.y > sit.y)) sit = h; }
+    if (ty - d.y > 4 || Math.abs(tx - d.x) > 5) fast = true; // weiter Weg zum Platz: gleich Crossover
+    if (fast && !d.open) d.open = t + K.hipT; else if (!fast && d.open && t > d.open + 0.5) d.open = 0;
+    if (jump) { toPoint(d, clamp(tx, 0.5, W - 0.5), ty, vm, d.acc, DT, true); return; }
+    let v = Math.min(vm, d.open && t >= d.open ? d.vmax : cap);
+    if (sit && !deepT && t > 0.9) { d.sitT += DT; const c = d.tp === 'agg' ? K.sitAgg : d.tp === 'dis' ? K.sitDis : K.sitN, y = Math.max(sit.y + c, z.y - 5);
+      tx = clamp(sit.x * 0.75 + z.x * 0.25, 0.5, W - 0.5); if (d.lure) { if (!d.said.lu) { d.said.lu = 1; say(t, `${d.label} lauert mit Abstand auf den Wurf`); } ty = Math.max(d.y, sit.y + 2); }
+      else if (y < d.y) { ty = y; v = Math.min(v, d.tp === 'agg' ? K.sitVAgg : d.tp === 'dis' ? K.sitVDis : K.sitVN); if (!d.said.si && d.y - y > 1) { d.said.si = 1; say(t, `${d.label} rückt ${d.tp === 'agg' ? 'schnell' : d.tp === 'dis' ? 'langsam' : 'vorsichtig'} auf`); } } else ty = Math.max(ty, y); }
+    else { d.sitT = 0; if (ty < d.y) ty = d.y; }
+    toPoint(d, clamp(tx, 0.5, W - 0.5), ty, v, d.acc, DT, true);
   }
   function chase(d, c, lead) {
     let tau = 0; for (let i = 0; i < 3; i++) tau = Math.min(1.6, hyp(c.x + c.vx * tau - d.x, c.y + c.vy * tau - d.y) / d.vmax);
@@ -933,7 +958,7 @@ function simulate(play, defense, sit, team, seed, record) {
         let mate = 9; for (const o of levels) if (o !== p) mate = Math.min(mate, hyp(o.sx - x, o.sy - y)); const v = m * 1.2 + 0.4 * blind - K.scrQB * Math.abs(x - passer.x) - 0.25 * Math.abs(x - p.sx) - (mate < 4 ? 1.2 * (4 - mate) : 0) + 0.15 * R.g(); if (v > b) { b = v; bx = x; by = y; } }
       p.sx = bx; p.sy = by; }
     /* Die Defense löst beim Scramble ihre Zonen auf: Jeder nimmt den nächsten freien Receiver in Manndeckung */
-    if (plT != null && t >= plT) { plT = null; const Z = def.filter(d => d.job === 'zone' && !d.force), F = rcv.filter(q => q !== passer && !def.some(d => d.job === 'man' && d.man === q)), pr = []; for (const d of Z) for (const q of F) pr.push([dist(d, q) - (d.deep && q.y > 9 ? 3 : 0), d, q]); pr.sort((a, b) => a[0] - b[0]); const L = [];
+    if (plT != null && t >= plT) { plT = null; const Z = def.filter(d => d.job === 'zone' && !d.force), F = rcv.filter(q => q !== passer && !def.some(d => d.job === 'man' && d.man === q)), pr = []; for (const d of Z) for (const q of F) if (!d.deep || q.y > 9) pr.push([dist(d, q) - (d.deep ? 3 : 0), d, q]); /* ein Tiefer nimmt nur, wer wirklich tief ist */ pr.sort((a, b) => a[0] - b[0]); const L = [];
       for (const [k, d, q] of pr) if (k < K.plR && d.job === 'zone' && !L.some(e => e[1] === q)) { d.job = 'man'; d.man = q; d.wrong = null; L.push([d, q]); } if (L.length) say(t, `Defense löst die Zonen auf: ${L.map(e => `${e[0].label} nimmt ${e[1].label}`).join(', ')}`); } }
   /* ---- Hauptschleife ---- */
   let guard = 0; const base = K.qRead1;
@@ -1474,7 +1499,7 @@ const API = { plays, defenses }; if (typeof module !== 'undefined') module.expor
 </script><script>(function () {
 'use strict';
 const E = Engine, W = E.W, $ = (s, r) => (r || document).querySelector(s), $$ = (s, r) => [...(r || document).querySelectorAll(s)];
-const VERSION = '2.5', phone = () => innerWidth <= 760, coarse = matchMedia('(pointer:coarse)').matches, HIT = coarse ? 1.6 : 1; // größere Trefferfläche für Finger
+const VERSION = '2.6', phone = () => innerWidth <= 760, coarse = matchMedia('(pointer:coarse)').matches, HIT = coarse ? 1.6 : 1; // größere Trefferfläche für Finger
 const main = $('#main'), clone = o => JSON.parse(JSON.stringify(o)), uid = p => p + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = (v, d = 1) => Number.isFinite(v) ? v.toFixed(d).replace('.', ',') : '–', /* Seltenes erscheint nie als „0 %“, fast Sicheres nie als „100 %“ */
@@ -2207,6 +2232,7 @@ function renderHelp() { main.innerHTML = `<div class="pagec help"><button id="hB
 <li><b>Fehler des QB:</b> Er übersieht mal einen Verteidiger, zwingt einen Ball in die Deckung, wirft zu spät, zu kurz, zu weit oder in den Rücken. Das steht als „Fehler“ im Ablauf und als Tabelle unter den Ergebnissen. Mit „Ausführung der Offense: perfekt“ schaltest du sie ab, dazu sind die Würfe präzise und niemand lässt fallen. So siehst du den optimalen Verlauf: was das Konzept hergibt. „Realistisch“ zeigt, was im Spiel davon ankommt. Die Defense darf auch bei „perfekt“ Bälle abwehren oder fangen.</li>
 <li><b>Bunch und Stack:</b> Mit „tauscht“ nimmt der äußere Manndecker den, der nach außen geht. Das hilft mit Abstand, eng gedeckt schadet es eher.</li>
 <li><b>Mix nach Lage:</b> Wähle in der Simulation als Defense „Mix nach Lage“. Dann wechselt die Defense je Versuch. Wie oft welche kommt, steht bei jeder Defense unter „Abstimmung“. In der Analyse übernimmt „nach Lage“ dieselben Werte als Häufigkeit. Die Vorgaben sind Annahmen.</li>
+<li><b>Zonen:</b> Zonenspieler halten ihre Tiefe und lesen zuerst. Die Flachen gehen erst auf einen echten Break nach vorn. Die Tiefen schieben seitlich, pedalen und öffnen die Hüfte erst gegen Tempo. Stoppt ein Receiver ab 8 yd sichtbar und geht sonst niemand tief, rückt ein neutraler Tiefer vorsichtig auf, ein disziplinierter langsamer und mit mehr Abstand. Ein aggressiver geht schnell hin oder lauert mit Abstand auf den Wurf.</li>
 <li><b>Defense-Blick:</b> In der Analyse schaltest du von Offense auf Defense um. Dann siehst du, was jeder Call zulässt, welche Plays ihm wehtun und welcher Verteidiger am meisten kostet. Es sind dieselben Zahlen, nur von der anderen Seite. „Empfehlung je Lage“ rechnet vier typische Situationen durch. „Gegen ihre Besten“ zählt nur die drei Plays, die gegen einen Call am meisten bringen.</li>
 <li><b>Gegner:</b> In der Analyse legst du je Gegner an, was du im Film gezählt hast, und übernimmst daraus die Häufigkeiten. Die Zahlen werden dabei grob auf 1 bis 5 gerundet. Gegner bleiben auf diesem Gerät und sind nicht in der Playbook-Datei.</li>
 <li><b>Rubs:</b> Die Simulation zeigt, wer wem den Manndecker aus dem Weg nimmt und ob das legal, riskant oder ein drohendes Foul ist (Abschirmen, Regel 9-2-2).</li>
