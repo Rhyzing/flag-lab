@@ -12,3 +12,4 @@ node tools/drives.js - 4000   # ganze Drives als Plausibilitätsprobe
 - Die `ui-*`-Tests brauchen Playwright mit Chromium und einen vorherigen Lauf von `build.js`.
 - Alle Stellwerte stehen in `src/konstanten.js`, samt Herkunft. „Annahme“ heißt: nicht gemessen.
 - Bitte keine Playbooks, Gegnerdaten oder Auswertungen hier ablegen.
+- Wie der Code gegliedert ist, steht in `AUFBAU.md`.
