@@ -114,6 +114,7 @@ dialog.sheet{position:fixed;inset:auto 0 0 0;margin:0;width:100%;max-width:none;
 <script id="engine">/* Alle Modellkonstanten der Simulation an einer Stelle.
    STATUS: NICHT GEEICHT. Die Werte sind begründete Schätzungen, sie sind nicht an gemessenen Spielen abgeglichen.
    Regelwerte (Abstände, Uhr, Punkte) stehen nicht hier, sondern als RULES in engine.js: Sie kommen aus dem Regelwerk.
+   Herkunft und Sicherheit stehen unten in SRC. Was dort fehlt, ist eine Annahme mit niedriger Sicherheit.
    Format: Name: [Wert, Bedeutung]. Ausprobieren: tools/sensitivitaet.js */
 (function (root) {
 'use strict';
@@ -122,7 +123,7 @@ const DEF = {
   vBase: [6.5, 'Höchsttempo bei Tempo 0, yd/s'], vSpeed: [2.2, 'Zuschlag bei Tempo 100, yd/s'],
   aBase: [9, 'Beschleunigung bei Wendigkeit 0, yd/s²'], aAgil: [0.06, 'Zuschlag je Punkt Wendigkeit'],
   dBase: [5.3, 'Bremsen und Richtungswechsel bei Wendigkeit 0, yd/s²'], dAgil: [0.032, 'Zuschlag je Punkt Wendigkeit; 75 ergibt 7,7'], dPlan: [0.85, 'Anteil der Bremskraft, mit dem ein Spieler seinen Bremsweg plant'],
-  aFade: [0.75, 'Nachlassen der Beschleunigung bei vollem Tempo'], cutMin: [0.3, 'Tempo im 180°-Cut, Anteil'],
+  sideR: [0.4, 'Receiver planen, so weit vor der Seitenlinie zu stehen, yd'], aFade: [0.75, 'Nachlassen der Beschleunigung bei vollem Tempo'], cutMin: [0.3, 'Tempo im 180°-Cut, Anteil'],
   /* Pass */
   ballV: [17, 'Ballgeschwindigkeit bei Armkraft 0, yd/s'], ballArm: [0.035, 'Zuschlag je Punkt Armkraft'], ballRel: [0.12, 'Abwurfzeit, s'],
   rangeBase: [24, 'Wurfweite bei Armkraft 0, yd'], rangeArm: [0.18, 'Zuschlag je Punkt Armkraft'],
@@ -130,8 +131,8 @@ const DEF = {
   pitchV: [15, 'Tempo des Rückwärtspasses, yd/s'],
   /* Fangen und Verteidigen des Balls */
   catchBase: [0.885, 'Fangquote bei Hände 0'], catchHands: [0.0013, 'Zuschlag je Punkt Hände'], catchDist: [0.0025, 'Abzug je yd Wurfweite'], catchCont: [0.36, 'Fangquote mit Verteidiger am Mann, Anteil'], contR: [2, 'ab hier stört der Verteidiger nicht mehr, yd'],
-  intR: [0.9, 'INT-Reichweite am Fangpunkt, yd'], intBase: [0.08, 'INT-Chance am Fangpunkt'], intHands: [0.001, 'Zuschlag je Punkt Hände'], intFirst: [0.12, 'Zuschlag, wenn der Verteidiger näher ist'],
-  laneR: [0.75, 'Reichweite in der Wurflinie, yd'], laneZ: [2.75, 'Reichhöhe in der Wurflinie, yd'], laneInt: [0.12, 'INT in der Wurflinie'], laneHit: [0.45, 'Ball in der Wurflinie berührt (inkl. INT)'],
+  intR: [0.9, 'INT-Reichweite am Fangpunkt, yd'], intBase: [0.03, 'INT-Chance am Fangpunkt'], intHands: [0.001, 'Zuschlag je Punkt Hände'], intFirst: [0.08, 'Zuschlag, wenn der Verteidiger näher ist'],
+  laneR: [0.75, 'Reichweite in der Wurflinie, yd'], laneZ: [2.75, 'Reichhöhe in der Wurflinie, yd'], laneInt: [0.1, 'INT in der Wurflinie'], laneHit: [0.45, 'Ball in der Wurflinie berührt (inkl. INT)'],
   /* Flag */
   pullBase: [0.57, 'Flag-Pull bei Wert 0'], pullSkill: [0.0032, 'Zuschlag je Punkt Flag-Pull'], pullAgil: [0.0016, 'Abzug je Punkt Wendigkeit des Läufers'], pullR: [1.2, 'Reichweite, yd'], pullRb: [1.9, 'Reichweite ausbalanciert, yd'], pullBal: [1.15, 'Faktor ausbalanciert'], pullFast: [0.93, 'Faktor zu schnell angelaufen'], pullCd: [0.85, 'Pause nach Fehlgriff, s'], sackK: [0.62, 'Flag-Pull am QB, Faktor'], sackR: [1, 'Reichweite am QB, yd'],
   /* Reaktion der Defense */
@@ -165,8 +166,19 @@ const DEF = {
   pitHands: [0.0007, 'Zuschlag je Punkt Hände'], pitDist: [0.003, 'Abzug je yd'], qSpd: [0.8, 'Tempo, das der QB Verteidigern zutraut, Anteil'], qLane: [0.5, 'dasselbe für die Wurflinie'], qRun: [0.88, 'dasselbe für den Laufweg'],
   fakeBV: [0.75, 'Tempo beim angetäuschten Blitz, Anteil'], covOk: [0.9, 'erkennt Mann oder Zone nach dem Snap'], qNeedV: [0.55, 'Anspruch relativ zum nötigen Raumgewinn'], runBias: [0.5, 'Laufweg reicht schon bei so viel weniger Wert']
 };
+/* Herkunft: [Quelle, Sicherheit]. Belegt = im Flag Football gemessen, übertragen = aus anderem Sport, Team = eigene Vorgabe, abgeglichen = an einem Gesamtwert eingestellt */
+const CAN = 'belegt: Sprintstandards Football Canada 2026 (20 yd, 10-0-10), eigene Rechnung', LIGA = 'abgeglichen: INT je Team und Spiel in der Liga 2026, Zahl der Pässe angenommen';
+const SRC = {
+  vBase: [CAN, 'mittel'], vSpeed: [CAN, 'mittel'], aBase: [CAN, 'mittel'], aAgil: [CAN, 'mittel'], aFade: [CAN, 'mittel'], dBase: [CAN, 'mittel'], dAgil: [CAN, 'mittel'],
+  ballV: ['übertragen: Abwurftempo von College-Quarterbacks im Tackle Football', 'niedrig'], ballArm: ['übertragen: Abwurftempo von College-Quarterbacks im Tackle Football', 'niedrig'],
+  reactBase: ['übertragen: Wahlreaktion am Bildschirm', 'niedrig'], reactCov: ['übertragen: Wahlreaktion am Bildschirm', 'niedrig'],
+  intBase: [LIGA, 'niedrig'], intFirst: [LIGA, 'niedrig'], intHands: [LIGA, 'niedrig'], laneInt: [LIGA, 'niedrig'],
+  rushPace: ['Team: Druck nach rund 2,5 s', 'mittel'], rushDelay: ['Team: Druck nach rund 2,5 s', 'mittel'], qMax: ['Team: Entscheidung nach spätestens 4 s', 'mittel'],
+  shell: ['Team: Gegner stehen zu rund 90 % in einer Reihe', 'hoch'], offMin: ['Team: Abstand 5–7 yd', 'hoch'], offMax: ['Team: Abstand 5–7 yd', 'hoch'], scrDeep: ['Team: Scramble-Regeln', 'hoch']
+};
+const src = k => SRC[k] || ['Annahme', 'niedrig'];
 const K = {}; for (const k in DEF) K[k] = DEF[k][0];
-root.Konst = { K, DEF, reset() { for (const k in DEF) K[k] = DEF[k][0]; } }; if (typeof module !== 'undefined') module.exports = root.Konst;
+root.Konst = { K, DEF, SRC, src, reset() { for (const k in DEF) K[k] = DEF[k][0]; } }; if (typeof module !== 'undefined') module.exports = root.Konst;
 })(typeof self !== 'undefined' ? self : globalThis);
 /* Flag-Football-5v5-Simulationsengine. Einheiten: Yards / Sekunden.
    x = 0..25 (links->rechts aus Sicht der Offense), y = 0 an der Line of Scrimmage, positiv = downfield. */
@@ -221,6 +233,8 @@ function toPoint(p, x, y, vmax, acc, dt, stop) {
   const v = stop ? Math.min(vmax, Math.sqrt(2 * (p.dec || acc) * K.dPlan * d)) : vmax;
   steer(p, dx / d * v, dy / d * v, acc, dt);
 }
+/* Seitenlinie: nach außen höchstens so schnell, dass er vor der Linie noch zum Stehen kommt */
+function sideV(p, vx) { const s = vx > 0 ? W - p.x : p.x, m = Math.sqrt(2 * (p.dec || p.acc) * K.dPlan * Math.max(0, s - K.sideR)); return clamp(vx, -m, m); }
 /* Ein Schritt auf der Route. Wird auch für die Vorausschau des QB benutzt. */
 function routeStep(p, S, dt) {
   if (p.wait > 0) { p.wait -= dt; steer(p, 0, 0, p.acc, dt); return; }
@@ -234,7 +248,7 @@ function routeStep(p, S, dt) {
     if (p.hold && !last && wp[p.wi + 1].y > -0.6) vc = 0.8; // erwartet den Ball: vor der LOS abbremsen
     let v = Math.min(p.vmax, Math.sqrt(vc * vc + 2 * (p.dec || p.acc) * K.dPlan * d)); if (p.mvT > 0) { p.mvT -= dt; v = Math.min(v, p.vmax * 0.45); } // Move vor dem Break kostet Tempo
     if (d < 0.45 || (d < 1.2 && dx * p.vx + dy * p.vy < 0)) { p.wi++; if (p.wi >= wp.length) p.done = true; }
-    if (d > 0.01) steer(p, dx / d * v, dy / d * v, p.acc, dt);
+    if (d > 0.01) steer(p, sideV(p, dx / d * v), dy / d * v, p.acc, dt);
     return;
   }
   p.done = true;
@@ -242,10 +256,10 @@ function routeStep(p, S, dt) {
   let ex = p.ex, ey = p.ey;
   const side = ex < 0 ? p.x : W - p.x;
   if (Math.abs(ex) > Math.abs(ey) && side < 4) { // flache Route: vor der Seitenlinie abbremsen und anspielbar bleiben
-    const v = clamp((side - 1.2) * 2.4, 0, p.vmax); steer(p, Math.sign(ex) * v, ey * v, p.acc, dt); p.x = clamp(p.x, 0.5, W - 0.5); return; }
+    const v = clamp((side - 1.2) * 2.4, 0, p.vmax); steer(p, sideV(p, Math.sign(ex) * v), ey * v, p.acc, dt); p.x = clamp(p.x, 0.5, W - 0.5); return; }
   if (side < 1.8) { ex = 0; ey = ey < -0.5 ? 0 : 1; }
   if (p.y > S.back - 1.6 && ey > 0) { ey = 0; ex = p.x < W / 2 ? 0.6 : -0.6; }
-  steer(p, ex * p.vmax, ey * p.vmax, p.acc, dt);
+  steer(p, sideV(p, ex * p.vmax), ey * p.vmax, p.acc, dt);
   p.x = clamp(p.x, 0.4, W - 0.4);
 }
 /* Fangpunkt vorhersagen (Timing-Wurf) */
@@ -888,7 +902,7 @@ function simulate(play, defense, sit, team, seed, record) {
         continue;
       }
       if (phase === 'air' && p === th.r) { const rem = Math.max(0.05, th.t0 + th.T - t), late = t - th.t0 < 0.5 * th.T, dx = (late ? th.ax : th.lx) - p.x, dy = (late ? th.ay : th.ly) - p.y, l = hyp(dx, dy), v = Math.min(p.vmax, l / rem);
-        if (l > 0.1) steer(p, dx / l * v, dy / l * v, p.acc * 1.1, DT); else steer(p, 0, 0, p.acc, DT); continue; }
+        if (l > 0.1) steer(p, sideV(p, dx / l * v), dy / l * v, p.acc * 1.1, DT); else steer(p, 0, 0, p.acc, DT); continue; }
       if (phase === 'pitch' && p === pt.r) { const rem = Math.max(0.05, pt.t0 + pt.T - t), dx = pt.lx - p.x, dy = pt.ly - p.y, l = hyp(dx, dy), v = Math.min(p.vmax, l / rem); if (l > 0.1) steer(p, dx / l * v, dy / l * v, p.acc * 1.1, DT); else steer(p, 0, 0, p.acc, DT); continue; }
       if (p === passer && phase === 'live') {
         const cs = flow && (handed || faked) && steps[si] && steps[si].k === 'pitch' ? null : steps[si];
@@ -1402,7 +1416,7 @@ const API = { plays, defenses }; if (typeof module !== 'undefined') module.expor
 </script><script>(function () {
 'use strict';
 const E = Engine, W = E.W, $ = (s, r) => (r || document).querySelector(s), $$ = (s, r) => [...(r || document).querySelectorAll(s)];
-const VERSION = '2.2', phone = () => innerWidth <= 760, coarse = matchMedia('(pointer:coarse)').matches, HIT = coarse ? 1.6 : 1; // größere Trefferfläche für Finger
+const VERSION = '2.3', phone = () => innerWidth <= 760, coarse = matchMedia('(pointer:coarse)').matches, HIT = coarse ? 1.6 : 1; // größere Trefferfläche für Finger
 const main = $('#main'), clone = o => JSON.parse(JSON.stringify(o)), uid = p => p + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = (v, d = 1) => Number.isFinite(v) ? v.toFixed(d).replace('.', ',') : '–', /* Seltenes erscheint nie als „0 %“, fast Sicheres nie als „100 %“ */
@@ -2059,6 +2073,8 @@ function renderHelp() { main.innerHTML = `<div class="pagec help"><button id="hB
 <li><b>Defense-Vorlagen:</b> C0, C1, C3, C4 und vier Varianten von C2, immer mit einem Blitzer, nur C0 ist Mann. Die vier anderen stehen in einer Reihe und rotieren erst beim Snap, in etwa 10 % verrät die Aufstellung die Coverage. C2 Heavy spielt von der Strong Side aus flach, tief, flach, tief, C2 Light genau andersherum: tief, flach, tief, flach. Der Blitz kommt dabei leicht versetzt aus der Mitte. Liegt die Strong Side anders als gezeichnet, spiegelt sich alles. Tarnung, Fake-Blitz, Off-Man, Rotation und die Reaktion auf Down und Distance kannst du unter „Abstimmung der Defense“ auch für eigene Defenses einschalten.</li>
 <li><b>Erwartung und Tarnung:</b> Vor dem Snap glaubt der QB der Aufstellung. Steht die Defense getarnt in einer Reihe, kann er ohne Motion nicht herauslesen, was kommt. Rotierende Verteidiger ordnet er erst verspätet richtig ein, bis er die Rotation erkennt. Am Rand seines Blickfelds sieht er Verteidiger nur ungenau oder gar nicht.</li>
 <li><b>Scramble:</b> Muss der QB aus dem Play oder dauert es zu lange, hält jeder Receiver seine Tiefe und läuft auf ihr quer in Richtung QB. Er setzt sich in Löcher und in den Rücken der Verteidiger. Von den Tiefen (ab 20 yd) kommt höchstens einer zurück. Unter „Wenn der QB ausbricht“ kannst du das je Spieler ändern. Die Defense löst dabei ihre Zonen auf und nimmt den nächsten freien Mann.</li>
+<li><b>Seitenlinie:</b> Receiver bremsen vor der Linie rechtzeitig ab und bleiben anspielbar.</li>
+<li><b>Niveau:</b> Completion und Interceptions sind grob auf Ligawerte eingestellt. Ganze simulierte Drives ergeben etwa so viele Touchdowns und Interceptions je Spiel wie der Ligaschnitt 2026. Mit eigenen Filmdaten abgeglichen ist das noch nicht.</li>
 <li><b>Bremsen und Cuts:</b> Antreten geht schneller als Abbremsen und Richtung wechseln. Jeder Break kostet darum Zeit, und wer als Verteidiger auf dem falschen Fuß steht, lässt ein Fenster offen. Im Kader kannst du gemessene Zeiten über 20 yd und 10-0-10 (hin, wenden, zurück) eintragen, sie haben Vorrang vor Tempo und Agilität.</li>
 <li><b>Contain:</b> Wer einen Gegenspieler vor sich hat, der laufen darf, geht zügig heran, bremst dann ab und bleibt auf abrupte Richtungswechsel vorbereitet. Das macht Läufe schwerer, der Druck kommt aber später als bei einem harten Rush. Darf der Passer nicht laufen, wird hart gerusht. Ein flacher Zonenspieler auf der Laufseite hält zusätzlich außen, greift aber nicht mit an.</li>
 <li><b>Was der QB sieht:</b> Er sieht nur, was um seinen aktuellen Read herum im Sichtfeld liegt. Verteidiger außerhalb kennt er von seinem letzten Blick. Jeder Blickwechsel kostet Zeit, quer über das Feld mehr als zum Nachbarn. Kurz vor dem Break wirft er auch auf Timing. „Entscheidung“ im Kader steuert, wie schnell er liest, wie oft er sich verschätzt und wie früh er sich den Wurf auf Timing traut. Nach spätestens 4 s ist der Ball weg. Nach einem Ballwechsel hat der neue Ballträger wieder bis zu 4 s.</li>
