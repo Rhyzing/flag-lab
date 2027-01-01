@@ -200,7 +200,7 @@ function simulate(play, defense, sit, team, seed, record) {
     const p = mkP(s, team_.def[s.id], 'd', +defense.level || 0);
     p.job = s.job; p.target = s.target; p.fix = s.job === 'man' && !!s.target && s.target !== 'auto'; p.cd = 0; p.bite = 0; p.react = K.reactBase - K.reactCov * p.r.coverage;
     p.fw = 0; p.sitT = 0; p.open = 0;
-    p.lev = s.lev === 'out' ? 1 : -1; p.delay = +s.delay || 0; p.align = s.align !== false; p.hand = s.hand !== false; p.temper = ['agg', 'dis', 'rnd'].includes(s.temper) ? s.temper : 'neu'; p.inv = s.inv;
+    p.lev = s.lev === 'out' ? 1 : -1; p.delay = +s.delay || 0; p.align = s.align !== false; p.hand = s.hand !== false; p.rside = ['arm', 'strong', 'off'].includes(s.rside) ? s.rside : 'auto'; p.temper = ['agg', 'dis', 'rnd'].includes(s.temper) ? s.temper : 'neu'; p.inv = s.inv;
     if (s.job === 'zone') { const z = s.zone; const cap = S.back - 2.5;
       p.zone = { x: z.x, y: Math.min(z.y, cap), rx: z.rx, ry: z.ry }; p.deep = z.y >= 10; }
     p.y = Math.min(p.y, S.back - 1); if (p.job === 'rush') p.y = Math.max(p.y, RULES.rushDist);
@@ -215,6 +215,9 @@ function simulate(play, defense, sit, team, seed, record) {
   const dd = defense.dd ? S.down >= 3 && S.need > 8 || S.down === 2 && S.need > 15 ? 1 : S.need <= 5 || S.goal <= 6 ? -1 : 0 : 0; // langes Down: tiefer, kurzes Down: enger
   if (defense.offMan) for (const d of def) if (d.job === 'man') d.y = clamp(K.offMin + (K.offMax - K.offMin) * (dd > 0 ? 1 : dd < 0 ? 0 : R()), 1, S.back - 1);
   if (dd) for (const d of def) if (d.job === 'zone') { const v = dd > 0 ? K.ddLong : -K.ddShort; d.y = clamp(d.y + v * 0.6, 2, S.back - 1); d.zone.y = clamp(d.zone.y + v, d.deep ? 9 : 3, Math.max(3, S.back - 2.5)); }
+  /* Anlaufseite des Blitzers: Er wechselt, mit Vorliebe für den Wurfarm oder die Strong Side. Von dort nimmt sein gerader Weg mit Wegerecht den Routen Platz. Nur Vorlagen verschieben den Start, gezeichnete Positionen bleiben. */
+  for (const d of def) if (d.job === 'rush') { const arm = Q.r.left ? -1 : 1, st0 = strong() || arm, u = R(), m = d.rside !== 'auto' ? d.rside : u < K.rsArm ? 'arm' : u < K.rsArm + K.rsStrong ? 'strong' : 'off', dx = d.x - Q.x;
+    d.rs = m === 'arm' ? arm : m === 'strong' ? st0 : -arm; if (defense.shell) d.x = clamp(Q.x + d.rs * Math.max(K.rsOff, Math.abs(dx)), 1, W - 1); else if (d.rside === 'auto' && Math.abs(dx) > 0.8) d.rs = Math.sign(dx); }
   let shown = true; if (defense.shell) { shown = R() < K.shell; if (!shown) for (const d of def) if (d.job === 'zone') { d.x = d.zone.x; d.y = clamp(d.zone.y - (d.deep ? 3 : 0.5), 4, S.back - 1); } }
   const bluff = defense.fakeB && R() < K.fakeB * (dd < 0 ? 1.4 : dd > 0 ? 0.6 : 1) ? def.filter(d => d.job === 'zone' && !d.deep).concat(def.filter(d => d.job === 'zone')).concat(def.filter(d => d.job === 'man'))[0] : null; if (bluff) bluff.bluff = K.fakeBT;
   const manMap = assignMan(def, recs.map(r => ({ id: r.id, x: r.x })));
@@ -567,15 +570,23 @@ function simulate(play, defense, sit, team, seed, record) {
   const idle = h => t > 0.9 && h.y < 1.7 && h.y > -0.8 && hyp(h.vx, h.vy) < 1.5;
   function help(d, not, reach) { let o = null, k = reach; for (const q of rcv) { if (q === not || q === passer) continue; const g = seen(q, LAG(d) + 1), z = hyp(g.x - d.x, g.y - d.y); if (g.y > 5 && z < k) { k = z; o = g; } } return o; }
   function manStep(d) {
-    const r = d.wrong && t < d.wrongT ? d.wrong : d.man, h = seen(r, Math.max(1, Math.round((LAG(d) + 1) * (d.jt > 0 ? K.jumpLag : 1)))), side = r.x < W / 2 ? 1 : -1;
+    const r = d.wrong && t < d.wrongT ? d.wrong : d.man;
+    /* Augen auf der Hüfte: Bremst der Receiver ab, sieht es ein guter Verteidiger früher. Der disziplinierte wartet, bis der Break sicher ist, der aggressive geht sofort. */
+    const r0 = seen(r, 1), r4 = seen(r, 1 + Math.round(0.2 / DT)), dips = r !== passer && hyp(r4.vx, r4.vy) > 4 && hyp(r0.vx - r4.vx, r0.vy - r4.vy) > K.hipDv, rd = dips ? clamp(1 - K.hipRead * ((d.r.coverage + d.r.decision) / 2 - 75) / 25, 0.6, 1.4) * (d.tp === 'dis' ? K.hipDis : d.tp === 'agg' ? K.hipAgg : K.hipNeu) : 1;
+    const h = seen(r, Math.max(1, Math.round((LAG(d) + 1) * (d.jt > 0 ? K.jumpLag : rd)))), side = r.x < W / 2 ? 1 : -1;
     const lev = d.lev < 0 ? side : -side;                      // Hebel innen / außen
     if (d.tp === 'agg' && phase === 'live' && r !== passer) { /* springt, wenn sein Mann abbremst; geht der doch tief (Double Move), ist er kurz geschlagen */
       if (d.jt > 0) { d.jt -= DT; d.lo = Math.min(d.lo, h.vy); if (h.vy > Math.max(3, d.lo + 1.5) && h.y > 2) { d.jt = 0; d.slow = Math.max(d.slow, 0.4); say(t, `${d.label} fällt auf den Double Move von ${r.label} herein`); } }
       else if (!d.said.j && d.pk > 5.5 && h.y > 2 && h.vy < d.pk - K.jumpV) { d.said.j = 1; d.lo = h.vy; d.jt = K.jumpT; say(t, `${d.label} springt auf den Break von ${r.label}`); } d.pk = Math.max(d.pk || 0, h.vy); }
     if (phase === 'live' && r !== passer && idle(h)) { const o = help(d, r, 11); toPoint(d, h.x + (o ? clamp(o.x - h.x, -4, 4) * 0.7 : 0), h.y + (o ? 5 : 3), d.vmax, d.acc, DT, true); return; } // sein Mann bleibt an der LOS: absinken und helfen
     const cush = d.y - h.y; let vm = d.vmax * (d.slow > 0 ? 0.45 : 1);
-    if (t < 0.7 && Math.abs(h.vy) < 3 && Math.abs(h.vx) < 3 && cush > 1.5) { steer(d, clamp((h.x + lev * 0.7 - d.x) * 2, -2, 2), 0, d.acc, DT); return; }
-    if (h.vy > 3 && cush > 1.2 && !(d.jt > 0)) { steer(d, clamp((h.x + h.vx * 0.3 + lev * 0.7 - d.x) * 3, -vm * 0.7, vm * 0.7), clamp(h.vy * (1.14 - cush * 0.085), 0, vm), d.acc, DT); return; }
+    /* Lesephase: langsame Schritte nach hinten, Hebel halten */
+    if (phase === 'live' && r !== passer && t < K.manRead && h.y > -0.8 && cush > 1.5) { steer(d, clamp((h.x + lev * K.manLev - d.x) * 2, -2, 2), t > 0.15 ? K.readV * (d.tp === 'agg' ? 0.5 : d.tp === 'dis' ? 1.35 : 1) * clamp((8.5 - cush) / 2, 0, 1) : 0, d.acc, DT); return; }
+    if (t < 0.7 && Math.abs(h.vy) < 3 && Math.abs(h.vx) < 3 && cush > 1.5) { steer(d, clamp((h.x + lev * K.manLev - d.x) * 2, -2, 2), 0, d.acc, DT); return; }
+    /* Pedal, bis das Polster bedroht ist. Dann Hüfte öffnen: Erst danach ist volles Tempo möglich. */
+    const cl = h.vy - Math.max(0, d.vy), tb = d.tp === 'dis' ? K.manDis : d.tp === 'agg' ? -K.manAgg : 0, hot = h.vy > 3 && (cush < K.manGap + tb || cl > 0 && (cush - 1.5 - tb) / cl < K.hipTau); if (hot && !d.open) d.open = t + K.hipT; else if (!hot && d.open && cush > K.manGap + tb + 1 && t > d.open + 0.5) d.open = 0;
+    if (!(d.open && t >= d.open) && h.vy > 3 && phase === 'live') vm *= K.pedal;
+    if (h.vy > 3 && cush > 1.2 && !(d.jt > 0)) { steer(d, clamp((h.x + h.vx * 0.3 + lev * K.manLev - d.x) * 3, -vm * 0.7, vm * 0.7), clamp(h.vy * (1.14 - (cush - tb) * 0.085), 0, vm), d.acc, DT); return; }
     const vertical = h.vy > 3 && !(d.jt > 0) ? 1 : 0;
     const px = h.x + h.vx * (d.react + 0.2) + (vertical ? lev * 0.6 : 0); let py = h.y + (d.jt > 0 ? Math.min(0, h.vy) : h.vy) * (d.react + 0.1) + (vertical ? 0.8 : 0.2) + (d.jt > 0 ? -K.jumpY : d.tp === 'dis' ? K.stayY : 0);
     if (h.y < -0.8 && phase !== 'run') py = Math.max(py, r === passer ? 1 : r === offT ? 4.5 : 2.5); // Mann im Backfield: Tiefe halten, seitlich mitgehen
@@ -724,14 +735,18 @@ function simulate(play, defense, sit, team, seed, record) {
   /* Der Blitzer kommt von innen: schließt die Bahn, in die der Contain-Spieler den Läufer zwingt */
   function fill(d, c) { const e = def.find(q => q.force && q.edge); if (!e || e === d || c.y > 1 || dist(d, c) < 2.4 || (d.x - c.x) * e.edge > 1) return false;
     const tau = Math.min(1.2, dist(d, c) / d.vmax); toPoint(d, c.x + c.vx * tau * 0.8 - e.edge * 0.6, Math.max(c.y + c.vy * tau * 0.8, d.y < 0.5 ? c.y : -0.5), d.vmax * (d.cd > 0 ? 0.6 : 1), d.acc, DT, false); return true; }
+  /* Blitzer: gerade zum Snap-Punkt, solange er Wegerecht hat. Kurz vor dem QB bremst er ab und geht auf eine Schulter, damit der QB nur zur anderen Seite wegkann. */
+  const brkV = (d, q) => { const e = d.tp === 'agg' ? K.brkAgg : d.tp === 'dis' ? K.brkDis : K.brkNeu, p = d.tp === 'agg' ? K.rushPace * K.paceAgg : d.tp === 'dis' ? K.rushPace * K.paceDis : K.rushPace; return q > K.brkR ? p : e + (p - e) * clamp((q - 1.2) / (K.brkR - 1.2), 0, 1); };
   function rushStep(d) {
     if (d.delay > 0) { d.delay -= DT; return; }
     let c = t < fakeT + (d.breakT || 0) ? prev : passer; if (d.bite > 0 && biteP) c = biteP;
-    const k = d.vmax; if (dist(d, c) > 2 && !handed && !faked) d.vmax = k * K.rushPace; if (d.slow > 0) d.vmax = k * 0.5; if (d.way && (handed || faked || c !== Q)) d.way = false; if (d.way && dist(c, spot0) > K.wayTurn) loseWay(d, 'biegt ab');
+    const k = d.vmax, q0 = dist(d, c); if (!handed && !faked) { d.vmax = k * brkV(d, q0); if (q0 < K.brkR && d.tp !== 'agg') d.bal = t + 0.3; } if (d.slow > 0) d.vmax = k * 0.5; if (d.way && (handed || faked || c !== Q)) d.way = false; if (d.way && dist(c, spot0) > K.wayTurn) loseWay(d, 'biegt ab');
     if (d.way && dist(d, c) > 2) { const o = around(d, spot0.x, spot0.y, c); toPoint(d, o ? o.x : spot0.x, o ? o.y : spot0.y, d.vmax, d.acc, DT, false); d.vmax = k; return; }
     const o = around(d, c.x, c.y, c); if (o) { toPoint(d, o.x, o.y, d.vmax * 0.9, d.acc, DT, false); d.vmax = k; return; }
-    if (dist(d, c) < 3.5) d.vmax *= K.rushSlow; // kontrolliert anlaufen
-    chase(d, c, 0.55); d.vmax = k;
+    if ((handed || faked) && q0 < 3.5) d.vmax *= K.rushSlow; // kontrolliert anlaufen
+    if (!handed && !faked && d.rs && q0 > 1.1 && q0 < 6) { const a = K.shldr * clamp((q0 - 0.6) / 1.5, 0, 1), tau = Math.min(0.5, q0 / d.vmax); toPoint(d, clamp(c.x + c.vx * tau + d.rs * a, 0.4, W - 0.4), c.y + c.vy * tau, d.vmax * (d.cd > 0 ? 0.6 : 1), d.acc, DT, false); }
+    else chase(d, c, 0.55);
+    d.vmax = k;
   }
   function carrierStep(c) {
     const dirs = [-1.5, -1.25, -0.95, -0.62, -0.32, 0, 0.32, 0.62, 0.95, 1.25, 1.5]; let bs = -1e9, ba = 0;
@@ -887,7 +902,7 @@ function simulate(play, defense, sit, team, seed, record) {
         const el = t - readT0, dwell = K.qDwell / tempo(passer), end = gz.n === 1 ? readT0 + base / Math.sqrt(tempo(passer)) : gz.at + dwell; see(); readRot(); perT = -1;
         const cur = gz.r; if (cur.id !== eyeId) { eyeId = cur.id; lastEye = cur; say(t, `${passer === Q ? qn : passer.label} liest ${gz.i + 1}. ${cur.label}`); }
         /* Blitzer fast da: einmal je Play die Chance, ihn aussteigen zu lassen und das Play zu verlängern */
-        if (K.scrOn && td < K.escR && !escTry && t - ownT > K.scrMin - 0.2) { escTry = true; const d = def.filter(d => d.job === 'rush' || handed).sort((a, b) => dist(a, passer) - dist(b, passer))[0]; if (d && dist(d, passer) < K.escR && R() < clamp(K.escP + K.escDec * (passer.r.decision - 75) + 0.006 * (passer.r.agility - 75) - 0.004 * (d.r.agility - 75) - (d.tp === 'dis' ? 0.1 : d.tp === 'agg' ? -0.1 : 0), 0.05, 0.9)) { escT = t; d.slow = Math.max(d.slow, K.escSlow); d.cd = Math.max(d.cd, K.escSlow); passer.escS = passer.x > d.x + 0.3 ? 1 : passer.x < d.x - 0.3 ? -1 : passer.x < W / 2 ? 1 : -1; say(t, `${passer === Q ? qn : passer.label} lässt ${d.label} aussteigen und bricht nach ${passer.escS > 0 ? 'rechts' : 'links'} aus`); } }
+        if (K.scrOn && td < K.escR && !escTry && t - ownT > K.scrMin - 0.2) { escTry = true; const d = def.filter(d => d.job === 'rush' || handed).sort((a, b) => dist(a, passer) - dist(b, passer))[0]; if (d && dist(d, passer) < K.escR && R() < clamp(K.escP + K.escDec * (passer.r.decision - 75) + 0.006 * (passer.r.agility - 75) - 0.004 * (d.r.agility - 75) + K.escV * (hyp(d.vx, d.vy) / d.vmax - 0.55), 0.05, 0.9)) { escT = t; d.slow = Math.max(d.slow, K.escSlow); d.cd = Math.max(d.cd, K.escSlow); passer.escS = d.job === 'rush' && d.rs && !handed ? (R() < K.escOpen ? -d.rs : d.rs) : passer.x > d.x + 0.3 ? 1 : passer.x < d.x - 0.3 ? -1 : passer.x < W / 2 ? 1 : -1; say(t, `${passer === Q ? qn : passer.label} lässt ${d.label} aussteigen und bricht nach ${passer.escS > 0 ? 'rechts' : 'links'} aus`); } }
         const free = escT != null && t < escT + K.escHold, press = !free && td < K.qPressR, imminent = td < (free ? 1 : K.qHitR); let best = null;
         for (let i = 0; i < reads.length; i++) { const r = reads[i]; if (!inView(r.x, r.y)) continue; let e = evaluate(r, passer); if (e && e.m < 1.6 && e.nid && r.bl === undefined) { r.bl = qSlip(K.qeBlind, passer.r.decision, 'blind') ? e.nid : null; if (r.bl) e = evaluate(r, passer); } if (!e || i > gz.i && gz.n <= reads.length && !imminent && e.m < 3.2) continue; // außer der Reihe nur, wenn einer ganz frei im Sichtfeld steht
           e.score = e.ev + prioV(r, el) + evNoise[r.id] - (r !== cur ? 0.5 : 0); if (!best || e.score > best.score) best = e; }
