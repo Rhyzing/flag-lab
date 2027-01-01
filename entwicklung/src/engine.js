@@ -3051,6 +3051,7 @@
     let scrT = null,
       plT = null,
       escT = null,
+      escP = null, // wer ausgebrochen ist. Gibt er den Ball ab, gilt das nicht für den Nächsten
       escTry = false;
     const levels = [];
     function scramble() {
@@ -3249,7 +3250,7 @@
             continue;
           }
           /* ausgebrochen: zur Seite laufen und hinter der LOS Zeit gewinnen */
-          if (escT != null && t < escT + K.escRun) {
+          if (escP === p && t < escT + K.escRun) {
             const wall = p.escS > 0 ? W - p.x : p.x;
             steer(p, p.escS * p.vmax * clamp((wall - 1.5) / 3, 0, 0.85), p.y > -1.5 ? -1 : 0.4, p.acc, DT);
             if (p.y > -0.4) {
@@ -3618,6 +3619,7 @@
                 )
             ) {
               escT = t;
+              escP = passer;
               d.slow = Math.max(d.slow, K.escSlow);
               d.cd = Math.max(d.cd, K.escSlow);
               passer.escS =
@@ -3638,7 +3640,7 @@
               );
             }
           }
-          const free = escT != null && t < escT + K.escHold,
+          const free = escP === passer && t < escT + K.escHold,
             press = !free && td < K.qPressR,
             imminent = td < (free ? 1 : K.qHitR);
           let best = null;
@@ -3686,7 +3688,7 @@
           const thr0 = thr,
             dare = brave && !imminent && !due && best && best.m > -0.6 && best.r === cur && el > 0.3;
           if (dare) thr -= K.qeForceT;
-          const fire = best && best.score > thr && !(escT != null && t < escT + K.escNo && !imminent);
+          const fire = best && best.score > thr && !(escP === passer && t < escT + K.escNo && !imminent);
           if (fire && !gz.go) {
             gz.go = t + lag();
             if (!late && !imminent && !due && qSlip(K.qeLate, passer.r.decision, 'late'))
@@ -3707,7 +3709,7 @@
             }
           }
           if (fire && (t >= gz.go || imminent || due) && dare && best.score <= thr0) forced = true;
-          if (fire && (t >= gz.go || imminent || due)) doThrow(best, press || (escT != null && t < escT + 1.8));
+          if (fire && (t >= gz.go || imminent || due)) doThrow(best, press || (escP === passer && t < escT + 1.8));
           else if (fire) {
             /* hat das Fenster gesehen, holt aus */
           } else if (!due && t >= end && t >= gz.at && !imminent && reads.length > 1 && nextRead(cur)) lookAt((gz.i + 1) % reads.length);

@@ -2,7 +2,7 @@ const E = Engine,
   W = E.W,
   $ = (s, r) => (r || document).querySelector(s),
   $$ = (s, r) => [...(r || document).querySelectorAll(s)];
-const VERSION = '2.10',
+const VERSION = '2.10.1',
   phone = () => innerWidth <= 760,
   coarse = matchMedia('(pointer:coarse)').matches,
   HIT = coarse ? 1.6 : 1; // größere Trefferfläche für Finger
