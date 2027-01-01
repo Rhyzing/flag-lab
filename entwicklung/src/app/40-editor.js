@@ -529,7 +529,16 @@ function prop() {
         .map(a => opt(a[0], a[1], o.los || 'auto'))
         .join(
           ''
-        )}</select></label><label>Blitzer bei zwei im Backfield<select id="bz">${opt('auto', 'nimmt, wer näher ist', o.blitz)}${opt('qb', 'immer auf den QB', o.blitz)}${opt('ball', 'folgt dem Ballträger', o.blitz)}</select></label><label>Abstimmungsfehler<select id="de">${[
+        )}</select></label><label>Blitzer bei zwei im Backfield<select id="bz">${opt('auto', 'je nach Situation', o.blitz)}${opt('qb', 'immer auf den QB', o.blitz)}${opt('ball', 'folgt dem Ballträger', o.blitz)}</select></label><label>Höchstens im Backfield<select id="im">${[
+        ['1', 'einer'],
+        ['2', 'zwei'],
+        ['3', 'drei'],
+        ['frei', 'ohne Grenze']
+      ]
+        .map(a => opt(a[0], a[1], String(o.inMax || '2')))
+        .join(
+          ''
+        )}</select></label><label>Spy für späte Releases<select id="sy">${opt('auto', 'wer frei ist', o.spy)}${opt('off', 'keiner', o.spy)}</select></label><label>Abstimmungsfehler<select id="de">${[
         [0, 'keine'],
         [0.5, 'selten'],
         [1, 'normal'],
@@ -575,7 +584,7 @@ function prop() {
       .join(
         ''
       )}</select></label><p class="mut" style="margin:4px 0">${{ agg: 'Springt früh auf Breaks und Läufer, ist aber anfällig für Double Moves und Fakes.', dis: 'Bleibt tief und in seiner Aufgabe, fällt selten auf Fakes herein, kommt aber etwas später zum Ball.', rnd: 'Vor jedem Spielzug wird neu gewürfelt: aggressiv, neutral oder diszipliniert.' }[q.temper] || 'Ausgewogen zwischen Risiko und Absicherung.'}</p><button id="tmA">Für alle fünf übernehmen</button>
-    ${q.job === 'rush' ? '' : `<label>Nach Ballwechsel im Backfield<select id="iv">${opt('auto', 'je nach Situation', q.inv)}${opt('go', 'geht kontrolliert hinein', q.inv)}${opt('stay', 'bleibt vorn', q.inv)}</select></label>`}
+    ${q.job === 'rush' ? '' : `<label>Nach Ballwechsel im Backfield<select id="iv">${opt('auto', 'je nach Situation', q.inv)}${opt('go', 'geht kontrolliert hinein', q.inv)}${opt('stay', 'bleibt vorn', q.inv)}${opt('spy', 'Spy: sammelt späte Releases auf', q.inv)}</select></label>`}
     ${
       q.job === 'rush'
         ? `<label class="ck"><input type="checkbox" id="hd" ${q.hand === false ? '' : 'checked'}><span>Hebt die Hand (Wegerecht)</span></label><label>Kommt von<select id="rsd">${[
@@ -910,6 +919,16 @@ function bindProp(o, off) {
     'bz',
     'onchange',
     ch(e => (o.blitz = e.value))
+  );
+  on(
+    'im',
+    'onchange',
+    ch(e => (o.inMax = e.value))
+  );
+  on(
+    'sy',
+    'onchange',
+    ch(e => (o.spy = e.value))
   );
   on(
     'iv',

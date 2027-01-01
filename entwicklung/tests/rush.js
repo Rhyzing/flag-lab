@@ -82,19 +82,22 @@ ok('Abschirmen selten, aber möglich', fo > 0 && fo < N * 0.15, fo);
 const st = wait(smash);
 st.players.find(q => q.id === 'C').stance = true;
 let ar = 0,
+  fast = 0,
   f2 = 0,
   mv = 0;
 const t1 = [],
   t2 = [];
 dx(st, d0, r => {
-  if (has(r, /muss um C herum und verliert/)) ar++;
+  if (r.tThrow && r.tThrow < 2)
+    fast++; // Ball ist weg, bevor der Blitzer beim Center ist
+  else if (has(r, /muss um C herum und verliert/)) ar++;
   if (r.foul === 'C') f2++;
   const { F, i } = at(r),
     a = F[0].p[i.oC],
     b = F.filter(f => f.ph === 'live').pop().p[i.oC];
   if (Math.hypot(a[0] - b[0], a[1] - b[1]) > 0.1) mv++;
 });
-ok('stehender Center: Blitzer muss herum', ar > N * 0.8, `${ar} von ${N}`);
+ok('stehender Center: Blitzer muss herum', ar > (N - fast) * 0.9, `${ar} von ${N - fast}`);
 ok('stehender Center schirmt nie ab', !f2);
 ok('Center bewegt sich nicht', !mv);
 const gone = wait(smash);

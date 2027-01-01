@@ -36,7 +36,7 @@ for (const d of V)
   for (let s = 0; s < 150; s++) {
     const r = E.simulate(so, d, S, null, E.seedOf(s), true);
     E.addAgg(a, r);
-    if (r.log.some(l => /Contain außen|gegen den Lauf hoch/.test(l.m))) c++;
+    if (r.log.some(l => /Contain außen|gegen den Lauf hoch|nimmt den Ball bei/.test(l.m))) c++;
   }
 ok('Speed Option: Die Defense stellt jemanden gegen den Lauf', c / a.n > 0.5, `${((c / a.n) * 100).toFixed(0)} %`);
 ok(
