@@ -147,29 +147,30 @@ if (L.isMain)
       }
     ok('Flache lesen erst: Schritt nach vorn in unter 5 %', fb / fn < 0.05, ((fb / fn) * 100).toFixed(1) + ' %');
     ok('Tiefe kommen vor dem Wurf in unter 3 % mehr als 2 yd vor', tb / tn < 0.03, ((tb / tn) * 100).toFixed(1) + ' %');
-    const Y = {};
+    /* Double Move gegen Mann: aggressiv beißt auf den ersten Break. In der Zone ist der Unterschied zu klein zum Messen. */
+    const Y = {},
+      dm = mk([
+        { x: 21, y: 6 },
+        { x: 20, y: 5.4 },
+        { x: 21, y: 24 }
+      ]),
+      pl = { ...dm, players: dm.players.map(p => ({ ...p, read: p.id === 'Z' ? 1 : p.id === 'Q' ? p.read : 2 })) };
     for (const t of T) {
       let y = 0,
         c = 0;
-      for (let s = 0; s < 1200; s++) {
-        const r = E.simulate(
-          { ...dbl, players: dbl.players.map(p => ({ ...p, read: p.id === 'Z' ? 1 : p.id === 'Q' ? p.read : 2 })) },
-          D2(t),
-          sit,
-          null,
-          E.seedOf(s),
-          true
-        );
-        if (r.target === 'Z') {
-          c++;
-          y += r.yards;
+      for (const d of D.defenses.slice(0, 2))
+        for (let s = 0; s < 500; s++) {
+          const r = E.simulate(pl, { ...d, players: d.players.map(q => ({ ...q, temper: t })) }, sit, null, E.seedOf(s), false);
+          if (r.target === 'Z') {
+            c++;
+            y += r.yards;
+          }
         }
-      }
       Y[t] = y / (c || 1);
     }
     ok(
-      'Double Move: aggressiv zahlt mehr als diszipliniert',
-      Y.agg > Y.dis,
+      'Double Move gegen Mann: aggressiv zahlt am meisten, diszipliniert am wenigsten',
+      Y.agg > Y.neu * 1.4 && Y.neu > Y.dis * 0.95,
       `agg ${Y.agg.toFixed(1)} neu ${Y.neu.toFixed(1)} dis ${Y.dis.toFixed(1)} yd je Wurf`
     );
   })();

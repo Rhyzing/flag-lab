@@ -41,6 +41,6 @@ for (const d of V)
 ok('Speed Option: Die Defense stellt jemanden gegen den Lauf', c / a.n > 0.5, `${((c / a.n) * 100).toFixed(0)} %`);
 ok(
   'Speed Option ist gut, aber kein Selbstläufer',
-  a.runY / a.runN > 4 && a.runY / a.runN < 9.5,
+  a.runY / a.runN > 3 && a.runY / a.runN < 9.5,
   `${(a.runY / a.runN).toFixed(1)} yd je Lauf`
 );

@@ -69,7 +69,7 @@ each(all, 15, { perfect: true }, (r, p) => {
   if (r.run) (yd[p.name] = yd[p.name] || []).push(r.yards);
 });
 ok('nach dem Handoff ist dem Läufer jemand zugeteilt', n > 100 && mit / n > 0.97, ((mit / n) * 100).toFixed(1) + ' %');
-for (const re of [/^Jet Sweep/, /^Speed/]) {
+for (const re of [/^Jet Sweep/, /^Speed/, /^Reverse/]) {
   const a = yd[play(re).name],
     m = a.reduce((x, y) => x + y, 0) / a.length;
   ok(`${play(re).name}: Lauf im Schnitt 2,5 bis 5,5 yd`, m > 2.5 && m < 5.5, m.toFixed(1));
@@ -136,6 +136,33 @@ ok('Standard: höchstens zwei im Backfield', std.drei < 1.5, std.drei.toFixed(1)
 ok('Grenze „einer“: seltener zwei', eins.zwei < std.zwei * 0.6, `${std.zwei.toFixed(1)} % → ${eins.zwei.toFixed(1)} %`);
 ok('Spy steht an der LOS und nimmt späte Releases auf', std.spy > 20 && std.auf > 10, `${std.spy} Mal, ${std.auf} aufgenommen`);
 ok('Spy „keiner“: niemand spielt ihn', ohne.spy === 0 && ohne.auf === 0);
+/* Spiegeln statt jagen: beim Reverse gegen Mann bleiben beide auf ihrer Seite und tauschen */
+const c0 = D.defenses[0],
+  rev = (opt, n) => {
+    let tausch = 0,
+      weit = 0,
+      tief = 0,
+      m = 0;
+    for (let s = 0; s < n; s++) {
+      const r = sim(play(/^Reverse/), { ...c0, ...opt }, s, 1);
+      if (r.log.some(l => /bleiben stehen und tauschen/.test(l.m))) tausch++;
+      const fr = r.frames.filter(f => f.t >= 0.3 && f.b && f.b[1] < -0.3 && f.ph !== 'air');
+      if (fr.length < 10) continue;
+      c0.players.forEach((q, i) => {
+        if (q.job !== 'man' || !/^(CR|SL)$/.test(q.label || q.id)) return;
+        const xs = fr.map(f => f.p[5 + i]);
+        m++;
+        if (Math.max(...xs.map(p => Math.abs(p[0] - xs[0][0]))) > 8) weit++;
+        if (xs.some(p => p[1] < -1)) tief++;
+      });
+    }
+    return { tausch: (tausch / n) * 100, weit: (weit / m) * 100, tief: (tief / m) * 100 };
+  };
+const rv = rev({ perfect: true }, 60);
+ok('Reverse gegen Mann: sie bleiben stehen und tauschen', rv.tausch > 80, rv.tausch.toFixed(0) + ' %');
+ok('Reverse gegen Mann: keiner jagt quer übers Feld', rv.weit < 15, rv.weit.toFixed(0) + ' %');
+ok('Reverse gegen Mann: sie halten die LOS', rv.tief < 20, rv.tief.toFixed(0) + ' %');
+ok('„mitlaufen“: kein Tausch', rev({ perfect: true, man: 'run' }, 20).tausch === 0);
 /* Coverage hält: Tiefe Zonenspieler kommen nicht hoch, solange der Läufer klar hinter der LOS ist */
 let hoch = 0,
   m = 0;

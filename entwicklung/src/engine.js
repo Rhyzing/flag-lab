@@ -1591,6 +1591,32 @@
       }
       return 3 + 0.05 * dist(d, g);
     }
+    /* Wo kommt er an die LOS? */
+    const crossX = g => clamp(g.x + (Math.abs(g.vx) > 2 ? Math.sign(g.vx) * Math.min(7, K.dealX * Math.max(0.5, -g.y)) : 0), 1, W - 1);
+    /* Laufen zwei im Backfield gegeneinander, bleiben ihre Manndecker stehen und nehmen den, der auf ihre Seite kommt. Mit „mitlaufen“ bleibt jeder bei seinem Mann. */
+    let swapT = -9;
+    function sideSwap() {
+      if (manRule === 'run' || t < swapT || t < 0.1) return;
+      for (const a of def)
+        for (const b of def) {
+          if (a === b || a.job !== 'man' || b.job !== 'man' || a.id > b.id) continue;
+          const p = a.man,
+            q = b.man;
+          if (p.y > -0.5 || q.y > -0.5 || p === q || p.vx * q.vx > -4) continue;
+          const xp = crossX(p),
+            xq = crossX(q);
+          if (Math.abs(a.x - xq) + Math.abs(b.x - xp) + 1.5 > Math.abs(a.x - xp) + Math.abs(b.x - xq)) continue;
+          swapT = t + 0.8;
+          if (slip(a, K.eCross, 'cross'))
+            bust('man', `${a.label} und ${b.label} übergeben im Backfield nicht, beide laufen ihrem Mann hinterher`);
+          else {
+            a.man = q;
+            b.man = p;
+            say(t, `${a.label} und ${b.label} bleiben stehen und tauschen ${p.label} und ${q.label}`);
+          }
+          return;
+        }
+    }
     /* bindet ihn ein Receiver? */
     const bound = (d, y, q) => rcv.some(o => o !== offT && o.y > y && dist(o, d) < q);
     /* Der Abgebende steht weit weg hinter der LOS und startet nichts mehr: Sein Bewacher darf beim Lauf helfen */
@@ -1644,7 +1670,6 @@
         /* Vorgabe für den Blitzer: immer QB, immer Ball oder nach Situation */
         fix = !main || blitz === 'auto' ? '' : blitz === 'ball' || passer === theQB ? 'ball' : gave === theQB ? 'off' : 'weg',
         still = o => o.y < -1.5 && o.vy < 1 && o.wi >= o.wps.length,
-        wOff = still(gave) ? K.dealIdle : K.dealOff,
         cand = def.filter(
           d =>
             !(d === main && fix === 'weg') &&
@@ -1652,35 +1677,35 @@
         );
       ballD = offD = null;
       offT = gave;
-      const cost = cand.map(d => {
-        const zone = d.job === 'zone' ? (d.deep ? 2 : bound(d, -0.5, K.freeR) ? 1 : 0.5) * K.dealZone : 0;
-        return {
-          d,
-          b:
-            d === main && fix === 'off'
-              ? 99
-              : !run && d.job === 'zone'
-                ? 50
-                : meet(d, passer, run) +
-                  zone -
-                  (d === mp ? K.dealOwn : 0) -
-                  (d.inv === 'go' ? K.dealOwn : d.inv === 'stay' ? -K.dealOwn : 0) -
-                  (d === main && fix === 'ball' ? 99 : 0),
-          o: wOff * meet(d, gave, false) + zone - (d === mg ? K.dealOwn : 0) - (d === main && fix === 'off' ? 99 : 0)
-        };
-      });
-      /* die Paarung, die in der Summe am besten passt: einer auf den Ball, einer auf den, der abgegeben hat */
-      let k = 1e9;
-      for (const a of cost)
-        for (const b of cost) {
-          if (a === b && cost.length > 1) continue;
-          const q = a === b ? a.b : a.b + b.o;
-          if (q < k) {
-            k = q;
-            ballD = a.b < 40 ? a.d : null;
-            offD = a === b ? null : b.d;
+      /* Blitzer: wen stellt er eher? Ist der Läufer auf der anderen Seite, bleibt er eher am QB. Seine Vorgabe geht vor */
+      const rs = cand.filter(d => d.job === 'rush' || d === main).sort((a, b) => (b === main) - (a === main)),
+        onBall = d =>
+          d === main && fix
+            ? fix === 'ball'
+            : meet(d, passer, run) + K.dealFar * Math.max(0, (crossX(passer) - d.x) * sd - 3) < meet(d, gave, false) + K.dealBall,
+        chaser = rs.find(onBall) || null,
+        /* Vorn: wer seitlich am besten steht, um ihn an der LOS zu erwarten. Der eigene Schwung zählt mit. */
+        post = (d, g, x) =>
+          Math.abs(d.x + d.vx * 0.5 - x) / d.vmax +
+          (d.job === 'zone' ? (d.deep ? 2 : bound(d, -0.5, K.freeR) ? 1 : 0.5) * K.dealZone : 0) -
+          (d.man === g && d.job === 'man' ? K.dealOwn : 0) -
+          (d.inv === 'go' ? K.dealOwn : d.inv === 'stay' ? -K.dealOwn : 0),
+        pick = (g, not) => {
+          let b = null,
+            k = K.dealMax;
+          for (const d of cand) {
+            if (d === not || d.job === 'rush' || d === main) continue;
+            const q = post(d, g, crossX(g));
+            if (q < k) {
+              k = q;
+              b = d;
+            }
           }
-        }
+          return b;
+        };
+      ballD = run ? pick(passer) : mp || null;
+      offD = rs.find(d => d !== chaser) || (chaser && ballD ? (still(gave) ? mg : pick(gave, ballD)) : null) || null;
+      if (!ballD) ballD = chaser;
       if (!offD) offD = def.find(d => d.job === 'zone' && d !== ballD && def.filter(q => q.job === 'zone').length === 1) || null; // Mann mit freiem Tiefen: der ist der Einzige ohne Gegenspieler
       /* Manndecker tauschen mit, damit jeder Receiver weiter genau einen hat */
       const take = (d, g, had) => {
@@ -1704,7 +1729,13 @@
       if (ballD || offD)
         say(
           t,
-          [ballD && `${ballD.label} nimmt den Ball bei ${passer.label}`, offD && `${offD.label} bleibt bei ${gave.label}`]
+          [
+            chaser && `${chaser.label} nimmt den Ball bei ${passer.label}`,
+            ballD &&
+              ballD !== chaser &&
+              (chaser ? `${ballD.label} spiegelt ${passer.label} an der LOS` : `${ballD.label} nimmt den Ball bei ${passer.label}`),
+            offD && `${offD.label} bleibt bei ${gave.label}`
+          ]
             .filter(Boolean)
             .join(', ')
         );
@@ -2481,6 +2512,8 @@
     }
     function manStep(d) {
       const r = d.wrong && t < d.wrongT ? d.wrong : d.man;
+      if (phase !== 'run' && (handed || faked || Math.abs(r.vx) > 2.5) && r !== Q && r.y < -0.8 && d.y > 0.5 && !(r.vy > 1.5 && r.y > -2))
+        return shade(d, r);
       /* Augen auf der Hüfte: Bremst der Receiver ab, sieht es ein guter Verteidiger früher. Der disziplinierte wartet, bis der Break sicher ist, der aggressive geht sofort. */
       const r0 = seen(r, 1),
         r4 = seen(r, 1 + Math.round(0.2 / DT)),
@@ -2752,7 +2785,27 @@
       }
     }
     const topped = x => def.some(q => q.job === 'zone' && q.deep && Math.abs(q.zone.x - x) < q.zone.rx * 1.2);
+    /* Der Flache liest das Backfield mit: Läuft einer auf seine Seite zu, gehört der ihm, und er wartet an der LOS auf ihn, statt mit einem Receiver tief mitzulaufen. Den übernehmen die Tiefen. */
+    function backTo(d) {
+      if (d.deep || d.stiff || !d.sees || !def.some(q => q.job === 'zone' && q.deep)) return null;
+      for (const o of off) {
+        if (o.y > -0.8 || Math.abs(o.vx) < 2.5 || (o === passer && !canRun())) continue; // ein QB, der nicht laufen darf, hält keinen an der LOS
+        const x = crossX(o),
+          k = Math.abs(x - d.x);
+        if (k > K.backR || def.some(q => q !== d && q.job === 'zone' && !q.deep && Math.abs(q.x - x) < k)) continue;
+        return o;
+      }
+      return null;
+    }
     function zoneStep(d) {
+      if (phase === 'live' || phase === 'run') {
+        const b = backTo(d);
+        if (b) {
+          d.carry = null;
+          d.tr = null;
+          return shade(d, b);
+        }
+      }
       if (d.carry && t < d.carryT) {
         const h = seen(d.carry, LAG(d) + 1);
         toPoint(d, clamp(h.x + h.vx * 0.4, 0.5, W - 0.5), Math.min(S.back - 0.8, h.y + h.vy * 0.4 + 0.8), d.vmax, d.acc, DT, true);
@@ -3101,21 +3154,6 @@
       toPoint(d, c.x + c.vx * tau * lead, c.y + c.vy * tau * lead, d.vmax * (d.cd > 0 ? 0.6 : 1), d.acc, DT, false);
     }
     /* Contain: Außenschulter halten und den Ballträger nach innen zwingen */
-    const hold = d => (d.tp === 'agg' ? 3 : d.tp === 'dis' ? 1.5 : 1.8); // erst ab hier geht er auf den Läufer, bis dahin hält er die Außenschulter
-    /* Ins Backfield geht er nur, wenn er schon außen steht oder der Läufer nicht quer läuft. Sonst hält er die LOS und schiebt mit nach außen. */
-    function edgeStep(d, c) {
-      const g = c.x + c.vx * K.edgeT + d.edge * K.edgeX,
-        out = (d.x - g) * d.edge; // steht schon weiter außen: nicht nach innen ziehen lassen
-      toPoint(
-        d,
-        clamp(out > 0 ? g + d.edge * Math.min(out, 0.5 + 0.4 * Math.max(0, d.y - c.y)) : g, 0.5, W - 0.5),
-        Math.max(d === ballD && d.go && (out > 0 || Math.abs(c.vx) < 3) ? -99 : 0.9, c.y + 2),
-        d.vmax,
-        d.acc,
-        DT,
-        true
-      );
-    }
     /* Contain am Mann: schnell heran, dann abbremsen und auf den Cut vorbereitet sein. Kostet Zeit gegenüber einem harten Rush. */
     const ctl = (d, c, q) =>
       Math.min(
@@ -3123,19 +3161,92 @@
         hyp(c.vx, c.vy) * 0.85 +
           d.vmax * clamp((d.tp === 'agg' ? K.ctlAgg : d.tp === 'dis' ? K.ctlDis : K.ctlNeu) + 0.13 * Math.max(0, q - 1), 0, 1)
       );
-    /* Läuft er hinter der LOS quer, den Weg zur LOS abschneiden statt hinterherzulaufen */
-    function cut(d, c) {
-      if (dist(d, c) < K.cutR || Math.abs(c.vx) < 3 || c.y > -0.3) return false;
-      let tau = 0;
-      for (let i = 0; i < 3; i++) tau = Math.min(1.5, hyp(c.x + c.vx * tau - d.x, Math.max(0, c.y + c.vy * tau) - d.y) / d.vmax);
-      toPoint(d, clamp(c.x + c.vx * tau * K.cutK, 0.5, W - 0.5), Math.max(c.y + 0.5, 0), d.vmax * (d.cd > 0 ? 0.6 : 1), d.acc, DT, false);
-      return true;
+    /* Abfangwinkel: Wo treffe ich ihn? Hinter der LOS biegt ein Läufer noch nach vorn ab, das ist eingerechnet, ebenso die eigene Zeit zum Umdrehen. */
+    const meetP = { x: 0, y: 0 };
+    function aimAt(d, c, ball) {
+      const sd = Math.sign(c.vx),
+        turn = c.y < -0.3 && Math.abs(c.vx) > 2 && canRun() && ball,
+        v = Math.max(5.5, hyp(c.vx, c.vy)),
+        tx = turn ? clamp(c.x + sd * Math.min(6, K.dealX * 0.6 * -c.y), 1, W - 1) - c.x : 0,
+        ty = turn ? 1 - c.y : 0,
+        l = hyp(tx, ty) || 1,
+        dv = d.vmax * (d.cd > 0 ? 0.6 : 1);
+      let tau = dist(d, c) / dv;
+      for (let i = 0; i < 4; i++) {
+        tau = Math.min(tau, 1.8);
+        if (turn) {
+          const q = Math.min(l, v * tau);
+          meetP.x = c.x + (tx / l) * q;
+          meetP.y = c.y + (ty / l) * q + Math.max(0, v * tau - l);
+        } else {
+          /* im offenen Feld: quer wird er weniger, nach vorn bleibt er */
+          const q = tau < 0.5 ? tau : 0.5 + (tau - 0.5) * 0.6;
+          meetP.x = clamp(c.x + c.vx * q, 0.5, W - 0.5);
+          meetP.y = c.y + c.vy * tau;
+        }
+        const px = meetP.x - d.x,
+          py = meetP.y - d.y,
+          m = hyp(px, py) || 1;
+        tau = m / dv + (hyp((px / m) * dv - d.vx, (py / m) * dv - d.vy) / (2 * (d.dec || d.acc))) * K.aimTurn;
+      }
+    }
+    /* Anlaufen mit Winkel statt Hinterherlaufen: erst zum Treffpunkt, auf den letzten Yards Tempo angleichen und kontrolliert an die Hüfte. off: Spur neben dem Treffpunkt für den zweiten Verfolger */
+    function close(d, c0, off) {
+      const c = seen(c0, Math.round(LAG(d) * K.closeLag)), // sieht einen Cut erst nach seiner Reaktionszeit
+        q = dist(d, c0),
+        top = d.vmax * (d.cd > 0 ? 0.6 : 1);
+      if (q > K.brkD) {
+        aimAt(d, c, c0 === passer || c0 === holder);
+        /* kommt er ihm entgegen, nur so schnell, dass er vor ihm noch reagieren kann */
+        const head = d.y > c.y + 1 && (c.vy > 1 || c.y < 0),
+          v = head
+            ? Math.min(
+                top,
+                (d.tp === 'agg' ? K.apAgg : d.tp === 'dis' ? K.apDis : K.apNeu) + Math.sqrt(2 * (d.dec || d.acc) * Math.max(0, q - 1.5))
+              )
+            : top;
+        toPoint(d, clamp(meetP.x + (off || 0), 0.4, W - 0.4), meetP.y + 0.3, v, d.acc, DT, false);
+        return;
+      }
+      if (hyp(d.vx - c0.vx, d.vy - c0.vy) < K.balV) d.bal = t + 0.3; // ausbalanciert ist nur, wer das Tempo des Läufers aufgenommen hat
+      const gx = c.x + c.vx * 0.12 - d.x,
+        gy = c.y + c.vy * 0.12 + 0.2 - d.y,
+        l = hyp(gx, gy) || 1,
+        w = 1.5 + Math.sqrt(2 * (d.dec || d.acc) * Math.max(0, q - 0.5));
+      let vx = c.vx + (gx / l) * w,
+        vy = c.vy + (gy / l) * w;
+      const v = hyp(vx, vy);
+      if (v > top) {
+        vx *= top / v;
+        vy *= top / v;
+      }
+      steer(d, vx, vy, d.acc, DT);
+    }
+    /* Kommt er auf mich zu, warte ich. Erst wenn er an mir vorbei will, gehe ich mit und bleibe leicht außen vor ihm. */
+    function shade(d, c0) {
+      const c = seen(c0, LAG(d)),
+        e = Math.abs(c.vx) > 2.5 ? Math.sign(c.vx) : d.edge || 0,
+        g = c.x + c.vx * K.mirT + e * K.mirX,
+        wait = Math.abs(c.vx) > 2.5 && (d.x - g) * e > 0; // er läuft noch auf mich zu
+      toPoint(
+        d,
+        clamp(wait ? d.x - e * Math.min(1.2, Math.max(0, (d.x - g) * e - K.mirMax)) : g, 0.8, W - 0.8),
+        Math.max(d.tp === 'agg' ? K.mirAgg : d.tp === 'dis' ? K.mirDis : K.mirNeu, c.y + 2.5),
+        d.vmax,
+        d.acc,
+        DT,
+        true
+      );
+    }
+    /* Spiegeln: Wer für einen Mann im Backfield zuständig ist, bleibt an der LOS, geht seitlich mit und hält Abstand. Erst wenn der nach vorn abbiegt, läuft er ihn an. */
+    function mirror(d, c) {
+      if ((c.y > K.mirGo && c.vy > 1.5) || c.y > -0.2 || dist(d, c) < 2.2) return close(d, c);
+      shade(d, c);
     }
     function press(d, c) {
-      if (!canRun() || c.y > 0.3) return chase(d, c, 0.7);
+      if (!canRun() || c.y > 0.3 || dist(d, c) > 3.5) return close(d, c);
       const q = dist(d, c),
         side = d.edge || 0;
-      if (cut(d, c)) return;
       if (q < 3) d.bal = t + 0.7;
       if (!d.said.c && q < 4) {
         d.said.c = 1;
@@ -3224,8 +3335,8 @@
         return;
       }
       /* spiegelt, wer am ehesten starten kann: den Schnellsten ohne Ball */
-      const g = rear.filter(o => o !== passer && o.y < 1).sort((a, b) => hyp(b.vx, b.vy) - hyp(a.vx, a.vy))[0] || passer;
-      toPoint(d, clamp(g.x + g.vx * 0.5, 1, W - 1), K.spyY, d.vmax, d.acc, DT, Math.abs(g.vx) < 3);
+      const own = d.job === 'man' && d.man.y < -0.5 ? d.man : null;
+      shade(d, own || rear.filter(o => o !== passer && o.y < 1).sort((a, b) => hyp(b.vx, b.vy) - hyp(a.vx, a.vy))[0] || passer);
     }
     /* true: d darf gerade nicht (weiter) ins Backfield oder spielt den Spy */
     const holds = d =>
@@ -3233,6 +3344,7 @@
     /* Ein Zeitschritt der Defense, ausgelagert: simulate() muss unter der Größe bleiben, bis zu der der JIT-Compiler optimiert */
     function defLive() {
       setSlots();
+      sideSwap();
       for (const d of def) {
         if (lured(d)) continue;
         if (holds(d)) {
@@ -3285,7 +3397,7 @@
             continue;
           }
           if (d !== ballD) {
-            front(d, passer);
+            mirror(d, passer);
             continue;
           }
           if (!d.said.g) {
@@ -3293,24 +3405,12 @@
             say(t, d.go ? `${d.label} geht auf ${passer.label} ins Backfield` : `${d.label} bleibt vorn gegen ${passer.label}`);
           }
           if (d.go || !canRun()) press(d, passer);
-          else front(d, passer);
-          continue;
-        }
-        if (d.force && d.edge && dist(d, passer) > hold(d)) {
-          edgeStep(d, passer);
-          continue;
-        }
-        if (d.force && d !== ballD && ballD && passer.y < -0.8) {
-          d.edge = d.edge || (d.x >= passer.x ? 1 : -1);
-          edgeStep(d, passer);
-          continue;
-        } // Contain: der Ballträger gehört dem ersten Mann
-        if (d.force && dist(d, passer) < 2.6) {
-          press(d, passer);
+          else mirror(d, passer);
           continue;
         }
         if (d.force) {
-          toPoint(d, clamp(passer.x + passer.vx * 0.45, 0.5, W - 0.5), Math.max(0.8, passer.y + 1.2), d.vmax, d.acc, DT, true);
+          if (d === ballD && d.go) press(d, passer);
+          else mirror(d, passer);
           continue;
         }
         if (d.bluff > 0) {
@@ -3345,27 +3445,21 @@
           if (d.job === 'man' && d.man !== holder) manStep(d);
           else if (d.job === 'zone') zoneStep(d);
           else if (d.job === 'rush') chase(d, prev, 0.3);
-          else chase(d, holder, 0.4);
-        } else if (d.force && d.edge && holder.y < 1.5 && dist(d, holder) > hold(d)) edgeStep(d, holder);
-        else if (!th && holder === passer && holder.y < K.coverY && stays(d)) {
+          else mirror(d, holder);
+        } else if (!th && holder === passer && holder.y < -0.2 && d.job !== 'rush' && (d.force || d === ballD || d.man === holder)) {
+          if (d === ballD && d.go) press(d, holder);
+          else mirror(d, holder);
+        } else if (!th && holder === passer && holder.y < K.coverY && stays(d)) {
           /* Solange er noch werfen kann, verlässt niemand seine Aufgabe */
           if (d.job === 'man') manStep(d);
           else zoneStep(d);
         } else if (holder === passer && !th && holder.y < 0.3 && dist(d, holder) < 5) {
           press(d, holder);
         } else if (!th && d === offD && holder !== offT && holder.y < -1 && !idleOff()) offStep(d);
-        else if (!th && d === ballD && cut(d, holder))
-          continue; // schneidet den Weg ab
         else if (!fill(d, holder)) {
-          if (th) chase(d, holder, 0.8);
-          else pursue(d, holder);
+          pursue(d, holder);
         }
       }
-    }
-    /* Bleibt vorn: spiegelt den Ballträger an der LOS und geht erst hin, wenn er kommt */
-    function front(d, c) {
-      if (c.y > -1.8 || dist(d, c) < 2) return press(d, c);
-      toPoint(d, clamp(c.x + c.vx * 0.4 + (d.edge || 0), 0.5, W - 0.5), 0.9, d.vmax, d.acc, DT, true);
     }
     /* Wen nimmt ein Rusher? Der erste nach Zuteilung, weitere den jeweils anderen im Backfield */
     /* bleibt beim Abgebenden: im Backfield davor, startet er eine Route, deckt er ihn als Manndecker */
@@ -3385,18 +3479,8 @@
     /* Verfolgung mit Spuren: Wer nicht der Nächste ist, bleibt auf seiner Seite des Läufers, damit keine Lücke aufgeht */
     function pursue(d, c) {
       const q = dist(d, c);
-      if (q < 2.2 || !def.some(o => o !== d && dist(o, c) < q)) return chase(d, c, 0.8);
-      const tau = Math.min(1.5, q / d.vmax),
-        s = Math.sign(d.x - c.x) * Math.min(1.8, q * 0.25);
-      toPoint(
-        d,
-        clamp(c.x + c.vx * tau * 0.8 + s, 0.4, W - 0.4),
-        c.y + c.vy * tau * 0.8 + 0.4,
-        d.vmax * (d.cd > 0 ? 0.6 : 1),
-        d.acc,
-        DT,
-        false
-      );
+      if (q < 2.2 || !def.some(o => o !== d && dist(o, c) < q)) return close(d, c);
+      close(d, c, Math.sign(d.x - c.x) * Math.min(1.8, q * 0.25));
     }
     function aim(d) {
       if (handed) return passer;
