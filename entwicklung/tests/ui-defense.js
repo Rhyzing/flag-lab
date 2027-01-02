@@ -49,13 +49,26 @@ const get = p =>
               };
             };
           }),
-        { v: 3, plays: D.plays, defenses: old, pick: { p: D.plays.find(q => q.name === 'Mesh').id, d: 'v_c0' } }
+        { v: 3, plays: D.plays, defenses: old, pick: { p: D.plays.find(q => /^Slant-Flat/.test(q.name)).id, d: 'v_c0' } }
       );
       await p.reload();
       await p.waitForSelector('canvas');
       await p.waitForTimeout(400);
       const wide = () => p.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       await p.click('[data-t=sim]');
+      await p.evaluate(
+        ([a, b]) =>
+          [
+            ['#sp', a],
+            ['#sd', b]
+          ].forEach(([k, v]) => {
+            const e = document.querySelector(k);
+            e.value = v;
+            e.dispatchEvent(new Event('change', { bubbles: true }));
+          }),
+        ['p_slantflat', 'v_c0']
+      );
+      await p.waitForTimeout(600);
       await p.waitForFunction(() => /Aus 1\.?000/.test(document.body.textContent), null, { timeout: 60000 });
       const rub = await p.evaluate(() => {
         const f = document.querySelector('[data-f=rub]');

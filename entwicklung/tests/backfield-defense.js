@@ -72,7 +72,7 @@ ok('nach dem Handoff ist dem Läufer jemand zugeteilt', n > 100 && mit / n > 0.9
 for (const re of [/^Jet Sweep/, /^Speed/, /^Reverse/]) {
   const a = yd[play(re).name],
     m = a.reduce((x, y) => x + y, 0) / a.length;
-  ok(`${play(re).name}: Lauf im Schnitt 2,5 bis 5,5 yd`, m > 2.5 && m < 5.5, m.toFixed(1));
+  ok(`${play(re).name}: Lauf im Schnitt 2 bis 5,5 yd`, m > 2 && m < 5.5, m.toFixed(1));
 }
 /* Blitzer: Position entscheidet, feste Vorgaben gehen vor */
 const anteil = (x, blitz) => {

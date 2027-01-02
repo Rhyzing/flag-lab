@@ -115,6 +115,23 @@
       p.vx = 0;
     }
   }
+  /* Auf der gezeichneten Linie laufen: von o in Richtung (lx, ly). Abweichungen zieht er sofort glatt, Winkel und Tiefe bleiben wie gezeichnet. */
+  function online(p, o, lx, ly, v, dt, d) {
+    const l = hyp(lx, ly) || 1,
+      ux = lx / l,
+      uy = ly / l,
+      e = (p.x - o.x) * uy - (p.y - o.y) * ux; // Abstand rechts der Linie
+    if (Math.abs(e) > 2.5) {
+      /* weit ab, etwa nach Ausweichen: schräg zurück auf die Linie */
+      const c = Math.min(0.7, Math.max(0.3, Math.abs(e) / Math.max(1, d)));
+      const m = Math.sqrt(1 - c * c),
+        g = Math.sign(e) * c;
+      return steerIn(p, (ux * m - uy * g) * v, (uy * m + ux * g) * v, p.acc, dt);
+    }
+    const g = clamp(e * K.lineK, -v * 0.45, v * 0.45),
+      m = Math.sqrt(Math.max(0, v * v - g * g));
+    steerIn(p, ux * m - uy * g, uy * m + ux * g, p.acc, dt);
+  }
   /* Ein Schritt auf der Route. Wird auch für die Vorausschau des QB benutzt. */
   function routeStep(p, S, dt) {
     if (p.wait > 0) {
@@ -127,25 +144,46 @@
       const w = wp[p.wi],
         dx = w.x - p.x,
         dy = w.y - p.y,
-        d = hyp(dx, dy),
-        last = p.wi === wp.length - 1;
-      let vc;
-      if (last && p.end === 'sit') vc = 0.5;
-      else {
+        d = hyp(dx, dy) || 1e-6,
+        last = p.wi === wp.length - 1,
+        sit = last && p.end === 'sit',
+        b = p.dec || p.acc;
+      /* Der Cut: bis 90 Grad rund, aber so früh eingeleitet, dass er auf der gezeichneten Linie herauskommt. Je kürzer der Bogen, desto mehr bremst er vorher. */
+      let vc = 0.5,
+        arc = 0,
+        arc0 = 0; // geplanter Beginn des Bogens bei vc
+      const bf = w.y < 0.5; // Wege im Backfield: fließend, das Timing mit dem QB zählt
+      if (!sit && bf) {
         const n = last ? { x: w.x + p.ex, y: w.y + p.ey } : wp[p.wi + 1];
         vc = p.vmax * (K.cutMin + (1 - K.cutMin) * cornerFactor(p.x, p.y, w.x, w.y, n.x, n.y));
+      } else if (!sit) {
+        const nx = last ? p.ex : wp[p.wi + 1].x - w.x,
+          ny = last ? p.ey : wp[p.wi + 1].y - w.y,
+          nl = hyp(nx, ny) || 1,
+          cs = clamp((dx * nx + dy * ny) / (d * nl), -1, 1),
+          sn = Math.sqrt((1 - cs) / 2); // sin des halben Winkels
+        if (d > 0.9 || p.hold) {
+          vc = p.vmax;
+          if (sn > 0.05) vc = Math.min(vc, Math.sqrt((Math.min(cs < -0.17 ? K.arcBack : K.arcMax, nl * 0.5) * b) / sn));
+        } else
+          vc = Math.max(1, Math.min(p.vmax, Math.sqrt((Math.min(cs < -0.17 ? K.arcBack : K.arcMax, nl * 0.5) * b) / Math.max(sn, 0.05))));
+        const v0 = hyp(p.vx, p.vy);
+        arc0 = (K.arcF * vc * vc * sn) / b;
+        arc = Math.min((K.arcF * v0 * v0 * sn) / b + v0 * dt * 0.5, arc0 + K.arcTol);
       }
       if (p.hold && !last && wp[p.wi + 1].y > -0.6) vc = 0.8; // erwartet den Ball: vor der LOS abbremsen
-      let v = Math.min(p.vmax, Math.sqrt(vc * vc + 2 * (p.dec || p.acc) * K.dPlan * d));
+      let v = Math.min(p.vmax, Math.sqrt(vc * vc + 2 * b * K.dPlan * (sit ? K.sitDec : 1) * Math.max(0, d - arc0)));
       if (p.mvT > 0) {
         p.mvT -= dt;
         v = Math.min(v, p.vmax * 0.45);
       } // Move vor dem Break kostet Tempo
-      if (d < 0.45 || (d < 1.2 && dx * p.vx + dy * p.vy < 0)) {
+      if (d < Math.max(sit || bf ? 0.45 : 0.2, arc) || (d < 1.2 && dx * p.vx + dy * p.vy < 0)) {
         p.wi++;
         if (p.wi >= wp.length) p.done = true;
       }
-      if (d > 0.01) steerIn(p, (dx / d) * v, (dy / d) * v, p.acc, dt);
+      const o = !bf && p.wi > 0 && p.wi < wp.length && wp[p.wi] === w ? wp[p.wi - 1] : null;
+      if (o) return online(p, o, w.x - o.x, w.y - o.y, v, dt, d);
+      steerIn(p, (dx / d) * v, (dy / d) * v, p.acc, dt);
       return;
     }
     p.done = true;
@@ -171,6 +209,8 @@
       ey = 0;
       ex = p.x < W / 2 ? 0.6 : -0.6;
     }
+    const q = wp[wp.length - 1];
+    if (q && q.y >= 0.5 && ex === p.ex && ey === p.ey) return online(p, q, ex, ey, p.vmax, dt, 9);
     steerIn(p, ex * p.vmax, ey * p.vmax, p.acc, dt);
   }
   /* Fangpunkt vorhersagen (Timing-Wurf) */
@@ -195,7 +235,9 @@
       mvT: r.mvT,
       sv: r.sv
     };
+    const lw = c.wps[c.wps.length - 1];
     let cutAt = -1,
+      wd = lw ? hyp(c.x - lw.x, c.y - lw.y) : 0,
       wi = c.wi;
     for (let t = 0.1; t < 2.7; t += 0.1) {
       if (c.wi < c.wps.length && c.wi !== wi) wi = c.wi;
@@ -207,7 +249,12 @@
         sharp = !n || cornerFactor(c.x, c.y, w.x, w.y, n.x, n.y) < 0.85;
       }
       routeStep(c, S, 0.1);
-      if (sharp && c.wi !== bw) cutAt = t;
+      if (w && bw === c.wps.length - 1 && c.end === 'sit') {
+        /* Hitch: Der Ball darf kommen, sobald er sichtbar abbremst, nicht erst im Stand */
+        const q = hyp(c.x - w.x, c.y - w.y);
+        if (q < K.sitCut && wd >= K.sitCut) cutAt = t;
+        wd = q;
+      } else if (sharp && c.wi !== bw) cutAt = t;
       const d = hyp(c.x - from.x, c.y - from.y);
       if (flight(d, from) <= t) return { x: c.x, y: c.y, T: flight(d, from), d, cutAt, wi: c.wi };
     }
@@ -1617,6 +1664,16 @@
           return;
         }
     }
+    /* Kommt vor einem Tiefen ein Receiver hoch, bleibt er eher hinten, ein Flacher geht vor. Ist seine Seite leer, etwa weil sein Receiver zurückfällt, nimmt auch der Tiefe den Läufer. */
+    const held = d =>
+      off.some(
+        o =>
+          o !== passer &&
+          o.y > -1 &&
+          o.y < d.y + 2 &&
+          Math.abs(o.x - d.x) < K.heldX &&
+          (o.vy > 1 || (o.y < 0 && o.wps.length && o.wps[0].y > 3))
+      );
     /* bindet ihn ein Receiver? */
     const bound = (d, y, q) => rcv.some(o => o !== offT && o.y > y && dist(o, d) < q);
     /* Der Abgebende steht weit weg hinter der LOS und startet nichts mehr: Sein Bewacher darf beim Lauf helfen */
@@ -1686,6 +1743,7 @@
         chaser = rs.find(onBall) || null,
         /* Vorn: wer seitlich am besten steht, um ihn an der LOS zu erwarten. Der eigene Schwung zählt mit. */
         post = (d, g, x) =>
+          (d.job === 'zone' && d.deep && held(d) ? K.heldT : 0) + // Flache zuerst, aber nicht absolut
           Math.abs(d.x + d.vx * 0.5 - x) / d.vmax +
           (d.job === 'zone' ? (d.deep ? 2 : bound(d, -0.5, K.freeR) ? 1 : 0.5) * K.dealZone : 0) -
           (d.man === g && d.job === 'man' ? K.dealOwn : 0) -
@@ -2224,18 +2282,22 @@
           d = covers(p),
           room = Math.abs(m.u.x) < 0.3 ? 9 : m.u.x < 0 ? p.x : W - p.x,
           over = (p.x - m.c.x) * m.u.x + (p.y - m.c.y) * m.u.y;
+        if (over > -0.6) p.mvT = Math.max(p.mvT || 0, 2 * DT); // am gezeichneten Punkt bremst er und wartet auf den Biss, statt weiterzulaufen
         if (d && !m.bit && e > d.react * 0.6 && R() < biteK(d, p) * (d.tp === 'agg' ? K.dmAgg : 1) * (dist(d, p) > 5 ? K.dmFar : 1) * DT) {
           m.bit = t;
           m.d = d;
           lure(d, m.u.x * 5.5, m.u.y * 5.5, d.tp === 'agg' ? 0.6 : 0.45);
           d.run = null;
         }
-        if ((e >= K.dmMin && m.bit && t - m.bit >= 0.08) || e >= K.dmMax || room < 2.2 || over > 2) {
+        if ((e >= K.dmMin && m.bit && t - m.bit >= 0.08) || e >= K.dmMax || room < 2.2 || over > K.dmOver) {
           const c = { x: p.x + m.u.x * 0.2, y: p.y + m.u.y * 0.2 },
             dx = c.x - m.c.x,
             dy = c.y - m.c.y;
           w[p.wi] = c;
-          for (let j = p.wi + 1; j < w.length; j++) w[j] = { x: clamp(w[j].x + dx, 0.8, W - 0.8), y: Math.min(w[j].y + dy, S.back - 0.8) };
+          /* lange Wege enden, wo sie gezeichnet sind, nur kurze verschieben sich mit */
+          const near = dist(m.c, w[p.wi + 1]) < 5;
+          for (let j = p.wi + 1; near && j < w.length; j++)
+            w[j] = { x: clamp(w[j].x + dx, 0.8, W - 0.8), y: Math.min(w[j].y + dy, S.back - 0.8) };
           if (p.end === 'sit') {
             p.sx = w[w.length - 1].x;
             p.sy = w[w.length - 1].y;
@@ -2579,7 +2641,8 @@
       const cl = h.vy - Math.max(0, d.vy),
         tb = d.tp === 'dis' ? K.manDis : d.tp === 'agg' ? -K.manAgg : 0,
         hot = h.vy > 3 && (cush < K.manGap + tb || (cl > 0 && (cush - 1.5 - tb) / cl < K.hipTau));
-      if (hot && !d.open) d.open = t + K.hipT;
+      if (hot && !d.open)
+        d.open = t + (cush < 2 && d.tp !== 'agg' ? 0 : K.hipT); // dicht am Mann ist die Hüfte schon offen
       else if (!hot && d.open && cush > K.manGap + tb + 1 && t > d.open + 0.5) d.open = 0;
       if (!(d.open && t >= d.open) && h.vy > 3 && phase === 'live') vm *= K.pedal;
       if (h.vy > 3 && cush > 1.2 && !(d.jt > 0)) {
@@ -2598,7 +2661,7 @@
         h.y +
         (d.jt > 0 ? Math.min(0, h.vy) : h.vy) * (d.react + 0.1) +
         (vertical ? 0.8 : 0.2) +
-        (d.jt > 0 ? -K.jumpY : d.tp === 'dis' ? K.stayY : 0);
+        (d.jt > 0 ? -K.jumpY : (d.tp === 'dis' ? K.stayY : d.tp === 'agg' ? 0 : K.stayN) * clamp(1.5 - Math.abs(h.vx) / K.stayVx, 0, 1)); // nur gegen Abstoppen, Querläufer deckt er eng
       if (h.y < -0.8 && phase !== 'run') py = Math.max(py, r === passer ? 1 : r === offT ? 4.5 : 2.5); // Mann im Backfield: Tiefe halten, seitlich mitgehen
       const dx = px - d.x,
         dy = py - d.y,
@@ -2954,7 +3017,7 @@
           fy = h.y + h.vy * 0.45;
         if (d.deep && h.vy > 2 && Math.abs(h.x - d.x) < 13 && fy > far) far = fy;
         if (d.deep) {
-          if (Math.abs(fx - z.x) > z.rx * 1.2 + 0.5 || fy < z.y - z.ry - 1) continue;
+          if (Math.abs(fx - z.x) > z.rx * 1.2 + 0.5 || fy < Math.min(K.deepSee, z.y - z.ry - 1)) continue;
           const s = -fy + Math.abs(fx - z.x) * 0.25;
           sx += fx;
           cnt++;
@@ -3022,7 +3085,21 @@
         if (d.deep && d.tp === 'dis') best.y += 0.8;
         if (d.deep) {
           tx = cnt > 1 ? best.x * 0.65 + (sx / cnt) * 0.35 : best.x * 0.85 + z.x * 0.15;
-          ty = best.vy > 1.5 ? Math.max(z.y, best.y + K.zCush + best.vy * K.zCushV) : Math.max(z.y, best.y + K.zCush);
+          /* Post, Corner, Wheel: dorthin, wo er seine Höhe kreuzt, nicht dorthin, wo er gerade läuft */
+          if (best.vy > K.postV && Math.abs(best.vx) > 1.5 && phase === 'live' && !handed && !faked)
+            tx = clamp(tx + best.vx * clamp((d.y - best.y) / best.vy, 0, K.postT), 1, W - 1);
+          else if (best.vy > 3 && phase === 'live' && !handed && !faked) tx += clamp(z.x - tx, -K.zLev, K.zLev); // läuft er nur hoch, lehnt er sich hin, behält aber den Hebel, bis der Break kommt
+          /* Polster zum Receiver, nicht zum Anker: er sinkt nur so weit, wie ihn jemand nach hinten zwingt. Bis overY bleibt er drüber, danach je nach Technik drüber, gleichauf oder dahinter. */
+          const past = clamp((best.y - K.overY) / 4, 0, 1),
+            tec = d.tp === 'agg' ? K.pastAgg : d.tp === 'dis' ? K.pastDis : K.pastNeu;
+          ty =
+            best.y +
+            (K.zCush + Math.max(0, best.vy) * (d.tp === 'agg' ? K.dropAgg : d.tp === 'dis' ? K.dropDis : K.dropNeu)) * (1 - past) +
+            tec * past;
+          const fl = Math.min(z.y, K.dropY); // läuft einer nach hinten an, geht er ruhig im Pedal auf seine Tiefe und wartet dort
+          if (ty < fl) ty = best.vy > K.brkV ? fl : Math.max(ty, Math.min(fl, d.y));
+          if (best.vy < K.brkV && best.y < K.overY) ty = Math.min(ty, Math.max(d.y, best.y + K.zCush)); // bremst er ab, sinkt der Tiefe nicht weiter
+          if (phase !== 'live' || handed || faked) ty = Math.max(z.y, best.y + K.zCush + (best.vy > 1.5 ? best.vy * K.zCushV : 0)); // nach dem Ballwechsel Tiefe halten
         } else {
           const k = Math.min(1, (cnt > 1 ? 0.8 : 0.96) + 0.14 * late);
           tx = tx * (1 - k) + (best.x + best.vx * 0.12) * k;
@@ -3079,8 +3156,27 @@
           say(t, `${d.label} springt auf den Break von ${jr.label}`);
         }
       }
+      if (d.deep && phase === 'live' && !handed && !faked && d.sees && !jump) {
+        const r = stick(d, lag);
+        if (r) {
+          /* Winkel statt Hinterherlaufen: dorthin, wo er ankommt. Ein Stück dahinter, der Abstand bleibt etwas größer als in Manndeckung. */
+          const h = seen(r, lag),
+            k = clamp(hyp(h.x - d.x, h.y - d.y) / d.vmax, K.stkLead, 1);
+          toPoint(
+            d,
+            clamp(h.x + h.vx * k, 0.5, W - 0.5),
+            Math.min(S.back - 0.8, h.y + Math.max(0, h.vy) * 0.3 + K.stkOver),
+            vm,
+            d.acc,
+            DT,
+            false
+          );
+          return;
+        }
+      }
       if (d.deep) {
         ty = Math.min(S.back - 0.8, Math.max(ty, Math.min(far + 1.5, ty + 7)));
+        if (!best && phase === 'live' && !handed && !faked) ty = Math.min(ty, Math.max(d.y, Math.min(z.y, K.dropY))); // ohne Bedrohung nur bis auf die Grundtiefe
         if (phase === 'live' && !handed && !faked) return deepStep(d, tx, ty, vm, !!jump, lag);
       } else if (phase === 'live' && !handed && !faked && !d.stiff && ty < d.y - 0.2) {
         /* Nach vorn nur mit Grund: erst lesen, dann auf einen echten Break in seiner Zone */
@@ -3093,6 +3189,46 @@
         if (d.fw < K.fwHold) ty = d.y > z.y + 2.5 && !best ? d.y - 0.4 : d.y;
       }
       toPoint(d, clamp(tx, 0.5, W - 0.5), ty, vm, d.acc, DT, true);
+    }
+    /* Bricht einer in mittlerer Tiefe quer (Dig, Cross, Out), schaut der Tiefe zuerst, ob hinter ihm noch jemand tief geht. Ist er frei, nimmt er ihn. Läuft er zum Nachbarn und hat der die Hände frei, übergibt er. */
+    const stuck = {};
+    const busy = (d, r, lag) =>
+      rcv.some(o => {
+        if (o === r || o === passer || d.ign[o.id] > t) return false;
+        const h = seen(o, lag);
+        return (
+          h.vy > 2.5 && h.y > 5 && Math.abs(h.x + h.vx * 0.4 - d.x) < K.busyX && !def.some(q => q !== d && q.job === 'man' && q.man === o)
+        );
+      });
+    function stick(d, lag) {
+      let b = null,
+        k = K.stkR;
+      for (const r of rcv) {
+        if (r === passer || d.ign[r.id] > t) continue;
+        const h = seen(r, lag),
+          on = stuck[r.id] === d;
+        if (
+          h.y < (on ? K.stkLo - 1.5 : K.stkLo) ||
+          h.y > d.y + 2 ||
+          Math.abs(h.vx) < (on ? 1.5 : 2) ||
+          h.vy > Math.abs(h.vx) * (on ? 0.9 : 0.75)
+        )
+          continue;
+        const q = hyp(h.x - d.x, h.y - d.y) - (on ? 3 : 0);
+        if (q > k || def.some(o => o !== d && ((o.job === 'man' && o.man === r) || (o.job !== 'rush' && dist(o, h) < 2)))) continue;
+        k = q;
+        b = r;
+      }
+      if (!b || busy(d, b, lag)) return null;
+      const h = seen(b, lag),
+        far = o => Math.abs(o.x - h.x - h.vx * 0.5) - (stuck[b.id] === o ? 2.5 : 0);
+      for (const o of def) if (o !== d && o.job === 'zone' && o.deep && o.sees && far(o) < far(d) && !busy(o, b, lag)) return null;
+      if (stuck[b.id] !== d) {
+        const p = stuck[b.id];
+        say(t, p ? `${p.label} übergibt ${b.label} an ${d.label}` : `${d.label} geht auf den Break von ${b.label}, dahinter droht niemand`);
+        stuck[b.id] = d;
+      }
+      return b;
     }
     /* Gangarten der Tiefen: auf der Tiefe stehen oder seitlich schieben, im Pedal Tiefe gewinnen, gegen Tempo die Hüfte öffnen und laufen.
      Nach vorn geht es vor dem Wurf nur vorsichtig auf einen, der sichtbar stoppt, wenn sonst niemand tief geht. */
@@ -3721,6 +3857,17 @@
       escP = null, // wer ausgebrochen ist. Gibt er den Ball ab, gilt das nicht für den Nächsten
       escTry = false;
     const levels = [];
+    /* Hitch und Sitz: den Punkt 1 bis 2 s halten, dann erst arbeiten. Steht ihm einer auf den Füßen, kürzer. */
+    const satAt = {};
+    function sitOver(p) {
+      if (satAt[p.id] == null) {
+        if (hyp(p.x - p.sx, p.y - p.sy) > 0.6 && hyp(p.vx, p.vy) > 1.5) return false;
+        satAt[p.id] = t;
+      }
+      let k = 9;
+      for (const d of def) k = Math.min(k, dist(d, p));
+      return t - satAt[p.id] > (k < K.sitNear ? K.sitMin : K.sitMax);
+    }
     function scramble() {
       if (scrT == null) {
         const el = t - ownT;
@@ -3756,6 +3903,7 @@
       }
       for (const p of levels) {
         if (p === passer || t < p.scD || (p.scN -= DT) > 0) continue;
+        if (!p.sOn && p.wps.length && p.end === 'sit' && (!p.done || !sitOver(p))) continue; // erst die Route zu Ende und den Punkt halten
         p.scN = 0.25;
         if (!p.sOn) {
           p.sOn = true;
@@ -4049,7 +4197,7 @@
             }
           }
         }
-        if (p.done && p.end === 'sit' && t > 1.2 && !p.sm) {
+        if (p.done && p.end === 'sit' && !p.sm && sitOver(p)) {
           let nd = null,
             k = 99;
           for (const d of def) {

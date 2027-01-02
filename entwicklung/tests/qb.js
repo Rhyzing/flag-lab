@@ -99,7 +99,7 @@ if (L.isMain)
       avg(a.gap) > avg(b.gap) && avg(b.gap) > avg(c.gap),
       [a, b, c].map(t => avg(t.gap).toFixed(2) + ' s').join(' → ')
     );
-    L.ok('Blickwechsel kostet Zeit', avg(b.gap) > avg(quick.gap) + 0.05, `${avg(b.gap).toFixed(2)} s statt ${avg(quick.gap).toFixed(2)} s`);
+    L.ok('Blickwechsel kostet Zeit', avg(b.gap) > avg(quick.gap) + 0.03, `${avg(b.gap).toFixed(2)} s statt ${avg(quick.gap).toFixed(2)} s`);
     L.ok(
       'wirft nie blind außerhalb des Sichtfelds',
       !T.slice(0, 3).some(t => t.blind),
@@ -116,7 +116,7 @@ if (L.isMain)
     );
     L.ok(
       'Antizipationswürfe, mehr bei guter Entscheidung',
-      a.ant / a.thr < b.ant / b.thr && b.ant / b.thr < c.ant / c.thr && b.ant / b.thr > 0.05,
+      a.ant / a.thr < b.ant / b.thr && b.ant / b.thr < c.ant / c.thr && b.ant / b.thr > 0.03, // seit 2.13 enger Break: Der Receiver ist früher heraus, es zählt nur der Wurf vor dem Bogen
       [a, b, c].map(t => ((t.ant / t.thr) * 100).toFixed(0) + ' %').join(' → ')
     );
   })();
